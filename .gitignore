@@ -1,0 +1,63 @@
+# Build / caches locais (não publicar)
+.gradle/
+**/.gradle/
+**/.kotlin/
+goanime-android/build/
+goanime-android/app/build/
+goanime-android/local.properties
+/.tmp/
+/.tmp-release/
+/.local-backup/
+
+# Assinatura / credenciais locais (NUNCA versionar)
+keystore.properties
+**/keystore.properties
+*.jks
+*.keystore
+**/*.jks
+**/*.keystore
+*.p12
+*.pfx
+**/*.p12
+**/*.pfx
+*.b64
+*.base64
+
+**/outputs/
+
+# Ferramentas baixadas e artefatos de build/teste
+/tools/
+*.apk
+*.zip
+*.tar.gz
+*.idsig
+/test-artifacts/
+
+# Referências visuais, mídias e capturas locais
+/video/
+/vídeo/
+/print/
+/screens/
+/screenshots/
+/captures/
+*.png
+*.jpg
+*.jpeg
+*.webp
+shot-*
+*.mp4
+*.webm
+*.mov
+*.mkv
+
+# Logs temporários
+*.log
+logcat*.txt
+/docs/ANTIGRAVITY_LOG.md
+
+# Arquivos locais do SO / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
