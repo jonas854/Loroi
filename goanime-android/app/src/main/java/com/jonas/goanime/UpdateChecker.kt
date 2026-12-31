@@ -22,8 +22,9 @@ object UpdateChecker {
         "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
 
     const val CHECK_COOLDOWN_MS = 3L * 24L * 60L * 60L * 1000L
+    const val INSTALL_STATUS_ACTION = "com.jonas.goanime.action.INSTALL_RESULT"
     private const val MAX_RELEASE_JSON_BYTES = 1024 * 1024
-    private const val INSTALL_STATUS_ACTION = "com.jonas.goanime.action.INSTALL_RESULT"
+    private const val MAX_RELEASE_NOTES_CHARS = 1200
     private const val APK_NAME_REGEX = "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.apk$"
 
     private const val PREFS_NAME = "loroi_updates"
@@ -33,8 +34,11 @@ object UpdateChecker {
     private const val KEY_APK_URL = "apk_url"
     private const val KEY_APK_NAME = "apk_name"
     private const val KEY_APK_DIGEST = "apk_digest"
+    private const val KEY_APK_SIZE = "apk_size"
     private const val KEY_APK_REASON = "apk_unavailable_reason"
     private const val KEY_HTML_URL = "html_url"
+    private const val KEY_RELEASE_NOTES = "release_notes"
+    private const val KEY_INSTALL_STATUS = "install_status"
 
     data class ReleaseInfo(
         val tagName: String,
@@ -44,6 +48,14 @@ object UpdateChecker {
         val htmlUrl: String?,
         val apkDigest: String? = null,
         val apkUnavailableReason: String? = null,
+        val apkSize: Long? = null,
+        val releaseNotes: String? = null,
+    )
+
+    data class DownloadProgress(
+        val downloadedBytes: Long,
+        val totalBytes: Long?,
+        val speedBytesPerSec: Long,
     )
 
     sealed class CheckResult {
@@ -55,6 +67,12 @@ object UpdateChecker {
     sealed class DownloadResult {
         data class Ready(val file: File) : DownloadResult()
         data class Error(val message: String) : DownloadResult()
+    }
+
+    sealed class InstallResult {
+        data object Success : InstallResult()
+        data object PermissionRequired : InstallResult()
+        data class Error(val message: String) : InstallResult()
     }
 
     fun installedVersionName(context: Context): String =
@@ -109,6 +127,7 @@ object UpdateChecker {
             else -> cachedReason ?: if (rawUrl == null) null
             else "A atualização em cache não pôde ser verificada; busque novamente."
         }
+        val cachedSize = prefs.getLong(KEY_APK_SIZE, 0L).takeIf { it > 0L }
         return ReleaseInfo(
             tagName = tag,
             version = version,
@@ -117,6 +136,8 @@ object UpdateChecker {
             htmlUrl = sanitizeReleasePage(prefs.getString(KEY_HTML_URL, null)),
             apkDigest = if (installable) digest else null,
             apkUnavailableReason = reason,
+            apkSize = cachedSize,
+            releaseNotes = sanitizeReleaseNotes(prefs.getString(KEY_RELEASE_NOTES, null)),
         )
     }
 
@@ -164,10 +185,12 @@ object UpdateChecker {
             }
             val version = normalizeVersion(tagName)
             val htmlUrl = sanitizeReleasePage(json.optString("html_url"))
+            val releaseNotes = sanitizeReleaseNotes(json.optString("body"))
 
             var apkUrl: String? = null
             var apkName: String? = null
             var apkDigest: String? = null
+            var apkSize: Long? = null
             var apkUnavailableReason: String? = null
             val assets = json.optJSONArray("assets")
             if (assets != null) {
@@ -196,6 +219,7 @@ object UpdateChecker {
                     apkName = name
                     apkUrl = url
                     apkDigest = digest
+                    apkSize = asset.optLong("size", 0L).takeIf { it in 1..UrlPolicy.MAX_UPDATE_APK_BYTES }
                     apkUnavailableReason = null
                     break
                 }
@@ -209,6 +233,8 @@ object UpdateChecker {
                 htmlUrl = htmlUrl,
                 apkDigest = apkDigest,
                 apkUnavailableReason = apkUnavailableReason,
+                apkSize = apkSize,
+                releaseNotes = releaseNotes,
             )
 
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
@@ -218,8 +244,10 @@ object UpdateChecker {
                 .putString(KEY_APK_URL, apkUrl ?: "")
                 .putString(KEY_APK_NAME, apkName ?: "")
                 .putString(KEY_APK_DIGEST, apkDigest ?: "")
+                .putLong(KEY_APK_SIZE, apkSize ?: 0L)
                 .putString(KEY_APK_REASON, apkUnavailableReason ?: "")
                 .putString(KEY_HTML_URL, htmlUrl ?: "")
+                .putString(KEY_RELEASE_NOTES, releaseNotes ?: "")
                 .apply()
 
             if (isNewerVersion(version, installed)) {
@@ -243,7 +271,11 @@ object UpdateChecker {
      * Baixa o APK para armazenamento interno com nome fixo, valida o SHA-256
      * informado pela release e confere pacote/assinatura antes de liberar a instalação.
      */
-    fun downloadUpdate(context: Context, release: ReleaseInfo): DownloadResult {
+    fun downloadUpdate(
+        context: Context,
+        release: ReleaseInfo,
+        onProgress: ((DownloadProgress) -> Unit)? = null,
+    ): DownloadResult {
         val rawUrl = release.apkUrl?.trim().orEmpty()
         val expectedDigest = normalizeDigest(release.apkDigest)
         if (rawUrl.isBlank()) {
@@ -283,7 +315,26 @@ object UpdateChecker {
                     return DownloadResult.Error("APK de atualização maior que o limite permitido.")
                 }
                 val digest = MessageDigest.getInstance("SHA-256")
+                val totalBytes = when {
+                    declared > 0L -> declared
+                    (release.apkSize ?: 0L) > 0L -> release.apkSize
+                    else -> null
+                }
+                val startedNs = System.nanoTime()
+                var lastReportNs = 0L
                 var total = 0L
+                fun reportProgress(force: Boolean) {
+                    val callback = onProgress ?: return
+                    val now = System.nanoTime()
+                    if (!force && now - lastReportNs < 180_000_000L) return
+                    lastReportNs = now
+                    val elapsedSec = ((now - startedNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                    val speed = (total / elapsedSec).toLong().coerceAtLeast(0L)
+                    runCatching {
+                        callback(DownloadProgress(total, totalBytes, speed))
+                    }
+                }
+                reportProgress(force = true)
                 conn.inputStream.use { input ->
                     FileOutputStream(tempFile).use { output ->
                         val buffer = ByteArray(64 * 1024)
@@ -299,10 +350,12 @@ object UpdateChecker {
                             }
                             digest.update(buffer, 0, read)
                             output.write(buffer, 0, read)
+                            reportProgress(force = false)
                         }
                         output.fd.sync()
                     }
                 }
+                reportProgress(force = true)
                 val actualDigest = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualDigest.equals(expectedDigest, ignoreCase = true)) {
                     tempFile.delete()
@@ -331,10 +384,32 @@ object UpdateChecker {
         }
     }
 
-    /** Instala por PackageInstaller depois de reverificar hash de pacote/assinatura. */
-    fun installVerifiedApk(context: Context, file: File): Boolean {
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        return context.packageManager.canRequestPackageInstalls()
+    }
+
+    /**
+     * Instala por PackageInstaller depois de reverificar hash de pacote/assinatura.
+     * Retorna PermissionRequired quando o usuário ainda não liberou "instalar apps
+     * desconhecidos" para o Maou, para a UI abrir a tela de configuração correta.
+     */
+    fun installVerifiedApk(context: Context, file: File): InstallResult {
+        if (!file.isFile || file.length() <= 0L) {
+            return InstallResult.Error("O APK baixado está vazio ou ausente. Baixe novamente.")
+        }
+        if (file.length() > UrlPolicy.MAX_UPDATE_APK_BYTES) {
+            return InstallResult.Error("APK de atualização maior que o limite permitido.")
+        }
+        if (!canRequestPackageInstalls(context)) {
+            return InstallResult.PermissionRequired
+        }
+        if (!verifyApk(context, file)) {
+            return InstallResult.Error(
+                "O APK baixado não corresponde ao pacote ou à assinatura deste app.",
+            )
+        }
         return try {
-            if (!verifyApk(context, file)) return false
             val installer = context.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL,
@@ -358,7 +433,8 @@ object UpdateChecker {
                         output.close()
                     }
                 }
-                val intent = Intent(INSTALL_STATUS_ACTION).setPackage(context.packageName)
+                val intent = Intent(context, UpdateInstallReceiver::class.java)
+                    .setAction(INSTALL_STATUS_ACTION)
                 val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     PendingIntent.FLAG_MUTABLE
                 } else {
@@ -371,17 +447,40 @@ object UpdateChecker {
                     PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag,
                 )
                 session.commit(pendingIntent.intentSender)
-                true
+                InstallResult.Success
             } catch (e: Exception) {
                 runCatching { installer.abandonSession(sessionId) }
                 throw e
             } finally {
                 runCatching { session.close() }
             }
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Sem permissão para instalar atualização: ${e.javaClass.simpleName}")
+            if (!canRequestPackageInstalls(context)) {
+                InstallResult.PermissionRequired
+            } else {
+                InstallResult.Error("O Android bloqueou a instalação de apps desconhecidos.")
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao instalar atualização: ${e.javaClass.simpleName}")
-            false
+            InstallResult.Error("Não foi possível abrir o instalador do Android. Tente novamente.")
         }
+    }
+
+    internal fun recordInstallStatus(context: Context, message: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_INSTALL_STATUS, message)
+            .apply()
+    }
+
+    /** Lê e limpa o último resultado enviado pelo instalador do sistema. */
+    fun consumeInstallStatus(context: Context): String? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val message = prefs.getString(KEY_INSTALL_STATUS, null)?.takeIf { it.isNotBlank() }
+        if (message != null) {
+            prefs.edit().remove(KEY_INSTALL_STATUS).apply()
+        }
+        return message
     }
 
     private fun verifyApk(context: Context, file: File): Boolean {
@@ -436,5 +535,22 @@ object UpdateChecker {
         return value.takeIf {
             UrlPolicy.isAllowedHttps(it, allowedHosts = setOf("github.com"), resolveDns = false)
         }
+    }
+
+    private fun sanitizeReleaseNotes(raw: String?): String? {
+        val value = raw?.trim().orEmpty()
+        if (value.isBlank()) return null
+        val cleaned = value.lineSequence()
+            .map { line ->
+                line.trim()
+                    .removePrefix("- ")
+                    .replace("**", "")
+                    .replace("`", "")
+                    .trim()
+            }
+            .filter { it.isNotEmpty() }
+            .take(6)
+            .joinToString("\n")
+        return cleaned.take(MAX_RELEASE_NOTES_CHARS).takeIf { it.isNotBlank() }
     }
 }

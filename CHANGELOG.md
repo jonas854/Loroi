@@ -1,5 +1,13 @@
 # Changelog — Maou
 
+## 1.0.27 — atualização in-app corrigida e navegação reorganizada
+
+- **Fluxo de atualização in-app corrigido**: `UpdateInstallReceiver` registrado no manifest trata `STATUS_PENDING_USER_ACTION` e abre a confirmação do instalador via `PackageInstaller`; antes, o `PendingIntent` não tinha receiver e a instalação nunca chegava à tela do Android.
+- **Permissão e erros visíveis**: checagem de `canRequestPackageInstalls()` com redirecionamento para `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` e retomada automática ao voltar; `InstallResult` diferencia sucesso, permissão pendente e erro, com mensagens exibidas na UI e `consumeInstallStatus()` no `ON_RESUME`.
+- **Download com progresso real**: `DownloadProgress` reporta bytes baixados, total e velocidade; o APK continua validado por allowlist GitHub, SHA-256, limite de tamanho e assinatura antes de instalar.
+- **Novo `UpdateDialog` Material 3**: badge da versão, versão atual, tamanho do APK, novidades da release, barra de progresso determinística com porcentagem/velocidade e botões contextuais `Baixar atualização`, `Instalar atualização` ou `Permitir instalação`, além de `Agora não`.
+- **Navegação reorganizada**: aba `Biblioteca` (`Tab.BIBLIOTECA`) agrupa `Continuar` e `Completos` em seletor segmentado; `BackupsScreen` sai do menu solto e passa a ser acessada pelo card `Backups neste aparelho` dentro de `Configurações`, com retorno via `BackHandler`; botão `⚙ Configurações` fica direto na barra superior.
+
 ## 1.0.26 — melhorias nas fontes AnimeFire e AnimesDigital
 
 - **AnimesDigital — paginação robusta**: fallback `?paged=N` (aceito só quando traz episódio novo) e slug antigo `/anime/a/<titulo-slug>` reconstruído a partir do `<h1>` sem acento; todas as URLs testadas passam por `UrlPolicy` restrito a `ANIMES_DIGITAL_HOSTS`.

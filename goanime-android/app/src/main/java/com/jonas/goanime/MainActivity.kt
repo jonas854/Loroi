@@ -1,8 +1,11 @@
 package com.jonas.goanime
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -145,7 +148,7 @@ enum class Tab(val label: String, val glyph: String) {
     INICIO("Início", "⌂"),
     BUSCAR("Buscar", "⌕"),
     FAVORITOS("Favoritos", "★"),
-    MAIS("Mais", "☰"),
+    BIBLIOTECA("Biblioteca", "▤"),
 }
 
 private val MaouAmoledScheme = darkColorScheme(
@@ -288,6 +291,7 @@ fun GoAnimeApp() {
         mutableStateOf(prefs.getBoolean("auto_play_next_episode", false))
     }
     var showSettings by remember { mutableStateOf(false) }
+    var showBackups by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
     var cacheBytes by remember { mutableStateOf(CacheStore.sizeBytes(context)) }
     val installedVersion = remember { UpdateChecker.installedVersionName(context) }
@@ -297,7 +301,143 @@ fun GoAnimeApp() {
     var updateBannerDismissed by remember { mutableStateOf(false) }
     var updateChecking by remember { mutableStateOf(false) }
     var updateStatusMsg by remember { mutableStateOf<String?>(null) }
+    var updateStatusIsError by remember { mutableStateOf(false) }
     var downloadingUpdate by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var updateProgress by remember { mutableStateOf<UpdateChecker.DownloadProgress?>(null) }
+    var canInstallPackages by remember {
+        mutableStateOf(UpdateChecker.canRequestPackageInstalls(context))
+    }
+    var installRequestFile by remember { mutableStateOf<File?>(null) }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        canInstallPackages = UpdateChecker.canRequestPackageInstalls(context)
+        val file = downloadedApk
+        if (canInstallPackages && file != null && file.isFile) {
+            updateStatusMsg = null
+            updateStatusIsError = false
+            installRequestFile = file
+        } else if (!canInstallPackages) {
+            updateStatusMsg = "Permissão para instalar apps desconhecidos não foi concedida."
+            updateStatusIsError = true
+        }
+    }
+
+    LaunchedEffect(installRequestFile) {
+        val file = installRequestFile ?: return@LaunchedEffect
+        installRequestFile = null
+        val result = withContext(Dispatchers.IO) {
+            UpdateChecker.installVerifiedApk(context, file)
+        }
+        when (result) {
+            is UpdateChecker.InstallResult.Success -> {
+                updateStatusMsg = "Confirme a instalação na tela do Android."
+                updateStatusIsError = false
+            }
+            is UpdateChecker.InstallResult.PermissionRequired -> {
+                canInstallPackages = false
+                updateStatusMsg = "Permita instalar apps desconhecidos para o Maou e volte."
+                updateStatusIsError = false
+                runCatching {
+                    unknownSourcesLauncher.launch(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${context.packageName}"),
+                        ),
+                    )
+                }.onFailure {
+                    updateStatusMsg = "Não foi possível abrir as configurações de instalação."
+                    updateStatusIsError = true
+                }
+            }
+            is UpdateChecker.InstallResult.Error -> {
+                updateStatusMsg = result.message
+                updateStatusIsError = true
+            }
+        }
+    }
+
+    val runUpdateCheck: () -> Unit = {
+        if (!updateChecking && !downloadingUpdate) {
+            updateChecking = true
+            updateStatusMsg = null
+            updateStatusIsError = false
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    UpdateChecker.checkLatestRelease(context, force = true)
+                }
+                updateChecking = false
+                when (result) {
+                    is UpdateChecker.CheckResult.UpdateAvailable -> {
+                        val release = result.release
+                        if (availableUpdate?.version != release.version) {
+                            downloadedApk = null
+                            updateProgress = null
+                        }
+                        availableUpdate = release
+                        updateBannerDismissed = false
+                        if (release.apkUrl != null) {
+                            updateStatusMsg = "Atualização ${release.tagName} pronta para baixar."
+                            updateStatusIsError = false
+                        } else {
+                            updateStatusMsg = release.apkUnavailableReason
+                                ?: "Versão ${release.tagName} encontrada, mas sem arquivo .apk na release."
+                            updateStatusIsError = true
+                        }
+                    }
+                    is UpdateChecker.CheckResult.UpToDate -> {
+                        availableUpdate = null
+                        downloadedApk = null
+                        updateProgress = null
+                        updateStatusMsg = "Você já está na versão mais recente (v${result.currentVersion})."
+                        updateStatusIsError = false
+                    }
+                    is UpdateChecker.CheckResult.Error -> {
+                        updateStatusMsg = result.message
+                        updateStatusIsError = true
+                    }
+                }
+            }
+        }
+    }
+
+    val runUpdateDownload: (UpdateChecker.ReleaseInfo) -> Unit = { release ->
+        if (!downloadingUpdate && !updateChecking) {
+            if (release.apkUrl == null) {
+                updateStatusMsg = release.apkUnavailableReason
+                    ?: "Release sem asset .apk disponível para download."
+                updateStatusIsError = true
+            } else {
+                updateStatusMsg = null
+                updateStatusIsError = false
+                updateProgress = UpdateChecker.DownloadProgress(0L, release.apkSize, 0L)
+                downloadingUpdate = true
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        UpdateChecker.downloadUpdate(context, release) { p ->
+                            scope.launch { updateProgress = p }
+                        }
+                    }
+                    downloadingUpdate = false
+                    when (outcome) {
+                        is UpdateChecker.DownloadResult.Ready -> {
+                            downloadedApk = outcome.file
+                            updateStatusMsg = "Download concluído e verificado. Abrindo instalador..."
+                            updateStatusIsError = false
+                            installRequestFile = outcome.file
+                        }
+                        is UpdateChecker.DownloadResult.Error -> {
+                            updateStatusMsg = outcome.message
+                            updateStatusIsError = true
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (UpdateChecker.shouldAutoCheck(context)) {
@@ -421,6 +561,11 @@ fun GoAnimeApp() {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                canInstallPackages = UpdateChecker.canRequestPackageInstalls(context)
+                UpdateChecker.consumeInstallStatus(context)?.let { msg ->
+                    updateStatusMsg = msg
+                    updateStatusIsError = msg.startsWith("Não")
+                }
                 playSession?.let { session ->
                     val elapsed = SystemClock.elapsedRealtime() - session.startElapsedMs
                     if (elapsed > 2_000L && activePlayback == null) {
@@ -883,6 +1028,10 @@ fun GoAnimeApp() {
         pendingKey = System.currentTimeMillis()
     }
 
+    BackHandler(enabled = showBackups) {
+        showBackups = false
+        showSettings = true
+    }
     BackHandler(enabled = showSettings) { showSettings = false }
     BackHandler(enabled = playTarget != null) {
         dismissStreamPicker()
@@ -903,7 +1052,21 @@ fun GoAnimeApp() {
                                 .padding(horizontal = 14.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Maou", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Maou",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    cacheBytes = CacheStore.sizeBytes(context)
+                                    showSettings = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("⚙ Configurações", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -978,7 +1141,7 @@ fun GoAnimeApp() {
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { showSettings = true }) {
+                            TextButton(onClick = { showUpdateDialog = true }) {
                                 Text("Ver")
                             }
                             TextButton(onClick = { updateBannerDismissed = true }) {
@@ -993,13 +1156,8 @@ fun GoAnimeApp() {
                         onOpenAnime = { openHomeAnime(it) },
                         onPlayAnime = { playHomeAnime(it) },
                     )
-                    Tab.MAIS -> MaisScreen(
-                        onOpenSettings = {
-                            cacheBytes = CacheStore.sizeBytes(context)
-                            showSettings = true
-                        },
+                    Tab.BIBLIOTECA -> BibliotecaScreen(
                         watching = watching,
-                        favorites = favorites,
                         isFavorite = { w -> favorites.any { it.animeUrl == w.animeUrl } },
                         onToggleFavorite = { toggleFavoriteForWatch(it) },
                         onRequestPlay = { requestPlay(it) },
@@ -1011,11 +1169,6 @@ fun GoAnimeApp() {
                         onOpenAnime = { w ->
                             openAnimeFromSaved(w.title, w.animeUrl, w.coverUrl, w.source)
                             selected = Tab.BUSCAR
-                        },
-                        onRestore = { data ->
-                            scope.launch(Dispatchers.IO) {
-                                dao.replaceAllFromBackup(data.favorites, data.watching)
-                            }
                         },
                         animeProgress = animeProgressEntities,
                         episodeProgress = episodeProgressEntities,
@@ -1057,6 +1210,51 @@ fun GoAnimeApp() {
                         },
                     )
                 }
+                }
+            }
+        }
+
+        if (showBackups) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = {
+                            showBackups = false
+                            showSettings = true
+                        }) {
+                            Text("‹ Configurações")
+                        }
+                        Text(
+                            "Backup e restauração",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        BackupsScreen(
+                            favorites = favorites,
+                            watching = watching,
+                            onRestore = { data ->
+                                scope.launch(Dispatchers.IO) {
+                                    dao.replaceAllFromBackup(data.favorites, data.watching)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1144,107 +1342,81 @@ fun GoAnimeApp() {
                         }) {
                             Text("Limpar cache")
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(16.dp))
                         Text("Atualizações", fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Versão atual: v$installedVersion",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        availableUpdate?.let { release ->
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "Nova versão disponível: ${release.tagName}",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        updateStatusMsg?.let { msg ->
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                msg,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = {
-                                updateChecking = true
-                                updateStatusMsg = null
-                                scope.launch {
-                                    val result = withContext(Dispatchers.IO) {
-                                        UpdateChecker.checkLatestRelease(context, force = true)
-                                    }
-                                    updateChecking = false
-                                    when (result) {
-                                        is UpdateChecker.CheckResult.UpdateAvailable -> {
-                                            availableUpdate = result.release
-                                            updateBannerDismissed = false
-                                            updateStatusMsg = if (result.release.apkUrl != null) {
-                                                "Atualização ${result.release.tagName} pronta para baixar."
-                                            } else {
-                                                result.release.apkUnavailableReason
-                                                    ?: "Versão ${result.release.tagName} encontrada, mas sem arquivo .apk na release."
-                                            }
-                                        }
-                                        is UpdateChecker.CheckResult.UpToDate -> {
-                                            availableUpdate = null
-                                            updateStatusMsg = "Você já está na versão mais recente (v${result.currentVersion})."
-                                        }
-                                        is UpdateChecker.CheckResult.Error -> {
-                                            updateStatusMsg = result.message
-                                        }
-                                    }
-                                }
-                            },
-                            enabled = !updateChecking && !downloadingUpdate,
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    showSettings = false
+                                    showUpdateDialog = true
+                                },
                         ) {
-                            Text(if (updateChecking) "Buscando..." else "Buscar atualização")
-                        }
-                        val release = availableUpdate
-                        if (release != null) {
-                            Spacer(Modifier.height(6.dp))
-                            if (release.apkUrl != null) {
-                                Button(
-                                    onClick = {
-                                        updateStatusMsg = null
-                                        downloadingUpdate = true
-                                        scope.launch {
-                                            val outcome = withContext(Dispatchers.IO) {
-                                                when (val downloaded =
-                                                    UpdateChecker.downloadUpdate(context, release)
-                                                ) {
-                                                    is UpdateChecker.DownloadResult.Ready -> {
-                                                        val installed = UpdateChecker.installVerifiedApk(
-                                                            context,
-                                                            downloaded.file,
-                                                        )
-                                                        if (installed) {
-                                                            "Atualização verificada. Confirme a instalação na tela do Android."
-                                                        } else {
-                                                            "O APK baixado não passou na verificação de pacote/assinatura."
-                                                        }
-                                                    }
-                                                    is UpdateChecker.DownloadResult.Error -> downloaded.message
-                                                }
-                                            }
-                                            downloadingUpdate = false
-                                            updateStatusMsg = outcome
-                                        }
-                                    },
-                                    enabled = !downloadingUpdate && !updateChecking,
-                                ) {
-                                    Text(if (downloadingUpdate) "Baixando..." else "Atualizar / Baixar atualização")
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        if (availableUpdate != null) {
+                                            "Nova versão disponível: ${availableUpdate?.tagName}"
+                                        } else {
+                                            "Verificar atualização"
+                                        },
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                    )
+                                    Text(
+                                        "Versão atual: v$installedVersion",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
-                            } else {
                                 Text(
-                                    release.apkUnavailableReason
-                                        ?: "Release sem asset .apk disponível para download.",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    "›",
+                                    fontSize = 22.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text("Backup e restauração", fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    showSettings = false
+                                    showBackups = true
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Backups neste aparelho",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                    )
+                                    Text(
+                                        "Criar, restaurar ou excluir backups locais e de arquivo",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    "›",
+                                    fontSize = 22.sp,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
                             }
                         }
@@ -1253,6 +1425,35 @@ fun GoAnimeApp() {
                 confirmButton = {
                     TextButton(onClick = { showSettings = false }) { Text("Fechar") }
                 },
+            )
+        }
+
+        if (showUpdateDialog) {
+            UpdateDialog(
+                release = availableUpdate,
+                installedVersion = installedVersion,
+                downloading = downloadingUpdate,
+                checking = updateChecking,
+                canInstall = canInstallPackages,
+                hasDownloadedApk = downloadedApk?.isFile == true,
+                progress = updateProgress,
+                statusMessage = updateStatusMsg,
+                statusIsError = updateStatusIsError,
+                onDismiss = { showUpdateDialog = false },
+                onPrimary = {
+                    val release = availableUpdate
+                    val downloaded = downloadedApk
+                    when {
+                        release == null -> runUpdateCheck()
+                        downloaded != null && downloaded.isFile -> {
+                            updateStatusMsg = null
+                            updateStatusIsError = false
+                            installRequestFile = downloaded
+                        }
+                        else -> runUpdateDownload(release)
+                    }
+                },
+                onCheckAgain = runUpdateCheck,
             )
         }
 
@@ -1459,50 +1660,78 @@ private fun formatNumber(n: Double): String =
     if (n == n.toLong().toDouble()) n.toLong().toString() else n.toString()
 
 @Composable
-fun MaisScreen(
-    onOpenSettings: () -> Unit,
+fun BibliotecaScreen(
     watching: List<WatchProgress>,
-    favorites: List<Favorite>,
     isFavorite: (WatchProgress) -> Boolean,
     onToggleFavorite: (WatchProgress) -> Unit,
     onRequestPlay: (PlayTarget) -> Unit,
     onRemoveWatching: (String) -> Unit,
     onOpenAnime: (WatchProgress) -> Unit,
-    onRestore: (BackupData) -> Unit,
     animeProgress: List<AnimeProgressEntity> = emptyList(),
     episodeProgress: List<EpisodeProgressEntity> = emptyList(),
 ) {
-    var section by remember { mutableStateOf("continuar") }
+    var section by rememberSaveable { mutableStateOf("continuar") }
     val completosStats = remember(animeProgress, episodeProgress) {
         buildCompletosStats(animeProgress, episodeProgress)
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(
-                selected = section == "continuar",
-                onClick = { section = "continuar" },
-                label = { Text("Continuar Assistindo") },
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                "Biblioteca",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
             )
-            FilterChip(
-                selected = section == "completos",
-                onClick = { section = "completos" },
-                label = { Text("Completos") },
-            )
-            FilterChip(
-                selected = section == "backups",
-                onClick = { section = "backups" },
-                label = { Text("Backups") },
+            Text(
+                "Continue de onde parou ou revise o que já terminou.",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            TextButton(onClick = onOpenSettings) {
-                Text("⚙ Configurações", maxLines = 1)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    "continuar" to "Continuar (${watching.size})",
+                    "completos" to "Completos (${completosStats.completedAnimes})",
+                ).forEach { (key, label) ->
+                    val active = section == key
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary
+                                else Color.Transparent,
+                            )
+                            .clickable { section = key }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1515,12 +1744,7 @@ fun MaisScreen(
                     onRemove = onRemoveWatching,
                     onOpenAnime = onOpenAnime,
                 )
-                "completos" -> CompletosScreen(stats = completosStats)
-                else -> BackupsScreen(
-                    favorites = favorites,
-                    watching = watching,
-                    onRestore = onRestore,
-                )
+                else -> CompletosScreen(stats = completosStats)
             }
         }
     }
