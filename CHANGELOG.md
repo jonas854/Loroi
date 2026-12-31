@@ -1,5 +1,12 @@
 # Changelog — Maou
 
+## 1.0.26 — melhorias nas fontes AnimeFire e AnimesDigital
+
+- **AnimesDigital — paginação robusta**: fallback `?paged=N` (aceito só quando traz episódio novo) e slug antigo `/anime/a/<titulo-slug>` reconstruído a partir do `<h1>` sem acento; todas as URLs testadas passam por `UrlPolicy` restrito a `ANIMES_DIGITAL_HOSTS`.
+- **AnimesDigital — probe HLS do primeiro segmento**: além de `#EXTM3U`, lê o primeiro variant e testa `Range: bytes=0-0` no primeiro segmento com `Referer: https://api.anivideo.net/`, validando a URL via `UrlPolicy` e lendo no máximo 1 byte.
+- **AnimesDigital — parser `/cdn/` mais estrito**: itera sobre todos os `file: "..."` e aceita somente URLs HTTPS com path `.m3u8` validadas por `UrlPolicy.requireAllowedHttps`.
+- **AnimeFire — probe de playlist**: envia `Accept: */*` e mantém a URL como último recurso (`unchecked`) apenas em erro de rede/timeout ou HTTP `5xx`, nunca para `404`/`410`, demais `4xx`, `SecurityException` ou resposta não-HLS.
+
 ## 1.0.25 — hardening de segurança, rede, atualizador e backups
 
 - **Rede somente HTTPS e sem cleartext**: `usesCleartextTraffic="false"`, `network_security_config` restritivo e validação central de URLs (`UrlPolicy`) com allowlists de hosts e bloqueio de redirecionamentos cross-protocol nas fontes, capas, player e atualizador.

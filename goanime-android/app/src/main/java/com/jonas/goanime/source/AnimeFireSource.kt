@@ -145,35 +145,44 @@ object AnimeFireSource {
         )
         val probeResults = try {
             ordered.map { s ->
-                pool.submit<Pair<List<StreamOption>, Exception?>> {
+                pool.submit<ProbeOutcome> {
                     val rawUrl = s.optString("url")
                     val audio = s.optString("audio").lowercase()
+                    val label = when (audio) {
+                        "dublado" -> "Dublado"
+                        "legendado" -> "Legendado"
+                        else -> audio.ifBlank { "Áudio" }
+                    }
+                    fun fallbackOption(checkedUrl: String) = StreamOption(
+                        sourceId = name, sourceLabel = label, mediaKind = "HLS",
+                        url = checkedUrl, referer = "$siteBase/", userAgent = userAgent,
+                        origin = siteBase, audioLang = if (audio == "dublado") "por" else "",
+                        isHls = true,
+                    )
+                    var checkedUrl: String? = null
                     try {
-                        val url = UrlPolicy.requireAllowedHttps(
+                        val checked = UrlPolicy.requireAllowedHttps(
                             rawUrl,
                             allowedHosts = null,
                             resolveDns = true,
                         ).toString()
-                        val playlist = fetchText(url, siteBase, timeoutMs = 8_000)
+                        checkedUrl = checked
+                        val playlist = fetchText(
+                            checked,
+                            siteBase,
+                            extra = mapOf("Accept" to "*/*"),
+                            timeoutMs = 8_000,
+                        )
                         if (!playlist.trimStart().startsWith("#EXTM3U")) {
-                            return@submit emptyList<StreamOption>() to
-                                AnimesFhdSource.SourceException("a playlist da trilha $audio não respondeu")
-                        }
-                        val variants = parseVariants(playlist, url)
-                        val label = when (audio) {
-                            "dublado" -> "Dublado"
-                            "legendado" -> "Legendado"
-                            else -> audio.ifBlank { "Áudio" }
-                        }
-                        val options = if (variants.isEmpty()) {
-                            listOf(
-                                StreamOption(
-                                    sourceId = name, sourceLabel = label, mediaKind = "HLS",
-                                    url = url, referer = "$siteBase/", userAgent = userAgent,
-                                    origin = siteBase, audioLang = if (audio == "dublado") "por" else "",
-                                    isHls = true,
-                                ),
+                            return@submit ProbeOutcome(
+                                emptyList(),
+                                null,
+                                AnimesFhdSource.SourceException("a playlist da trilha $audio não respondeu"),
                             )
+                        }
+                        val variants = parseVariants(playlist, checked)
+                        val options = if (variants.isEmpty()) {
+                            listOf(fallbackOption(checked))
                         } else {
                             variants.map { v ->
                                 StreamOption(
@@ -184,10 +193,13 @@ object AnimeFireSource {
                                 )
                             }
                         }
-                        options to null
+                        ProbeOutcome(options, null, null)
                     } catch (e: Exception) {
                         if (e is InterruptedException) throw e
-                        emptyList<StreamOption>() to e
+                        val fallback = checkedUrl
+                            ?.takeIf { isTransientProbeFailure(e) }
+                            ?.let { fallbackOption(it) }
+                        ProbeOutcome(emptyList(), fallback, e)
                     }
                 }
             }.map { it.get() }
@@ -196,17 +208,38 @@ object AnimeFireSource {
         }
         val out = mutableListOf<StreamOption>()
         var lastErr: Exception? = null
-        probeResults.forEach { (opts, err) ->
-            out += opts
-            if (err != null) lastErr = err
+        var fallback: StreamOption? = null
+        probeResults.forEach { result ->
+            out += result.options
+            if (result.error != null) lastErr = result.error
+            if (fallback == null && result.fallback != null) fallback = result.fallback
         }
         if (out.isEmpty()) {
+            if (fallback != null) return listOf(fallback)
             throw AnimesFhdSource.SourceException(
                 "AnimeFire: este episódio está indisponível (sem arquivo no servidor)." +
                     (lastErr?.message?.let { " $it" } ?: ""),
             )
         }
         return out
+    }
+
+    private data class ProbeOutcome(
+        val options: List<StreamOption>,
+        val fallback: StreamOption?,
+        val error: Exception?,
+    )
+
+    /**
+     * Falha transitória do probe: erro de rede/timeout ou HTTP 5xx. Erros de
+     * conteúdo (404/410, 4xx em geral) e respostas não-HLS não geram fallback.
+     */
+    private fun isTransientProbeFailure(e: Exception): Boolean {
+        if (e !is IOException) return false
+        val msg = e.message.orEmpty()
+        if (!msg.startsWith("HTTP ")) return true
+        val code = msg.removePrefix("HTTP ").substringBefore(' ').toIntOrNull() ?: return false
+        return code in 500..599
     }
 
     internal fun parseVariants(playlist: String, baseUrl: String): List<Pair<Pair<Int, Int>, String>> {

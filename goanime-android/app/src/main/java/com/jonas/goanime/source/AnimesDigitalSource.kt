@@ -7,6 +7,8 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.Normalizer
+import java.util.Locale
 
 /**
  * Porte (busca/episódios/player 1) do cliente Go `providers/animesdigital`:
@@ -154,6 +156,29 @@ object AnimesDigitalSource {
         return versions to episodesOfPage(target)
     }
 
+    private data class FetchedPage(val html: String, val finalUrl: String)
+
+    private fun allowedDigitalUrl(url: String): Boolean =
+        UrlPolicy.isAllowedHttps(url, UrlPolicy.ANIMES_DIGITAL_HOSTS, resolveDns = false)
+
+    private fun titleSlug(title: String): String {
+        val normalized = Normalizer.normalize(title.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        val b = StringBuilder()
+        var dash = false
+        for (ch in normalized) {
+            when {
+                ch in 'a'..'z' || ch in '0'..'9' -> {
+                    if (dash && b.isNotEmpty()) b.append('-')
+                    dash = false
+                    b.append(ch)
+                }
+                Character.getType(ch) == Character.NON_SPACING_MARK.toInt() -> Unit
+                else -> dash = true
+            }
+        }
+        return b.toString()
+    }
+
     fun episodesOfPage(targetUrl: String): List<AnimesFhdSource.EpisodeItem> {
         fun parsePage(html: String): List<Pair<Double, String>> {
             val doc = Jsoup.parse(html, base)
@@ -178,35 +203,69 @@ object AnimesDigitalSource {
             }
             return out
         }
-        fun maxPageOf(html: String): Int {
+        fun pageInfo(html: String): Pair<Int, String?> {
             val doc = Jsoup.parse(html, base)
             var max = 1
+            var root: String? = null
             for (a in doc.select("a[href]")) {
-                val m = pageNum.find(a.absUrl("href")) ?: continue
+                val href = a.absUrl("href")
+                val m = pageNum.find(href) ?: continue
                 val p = m.groupValues[1].toIntOrNull() ?: continue
-                if (p in 1..200 && p > max) max = p
+                if (p !in 1..200) continue
+                if (p > max) max = p
+                if (root == null) root = pageNum.replace(href, "/").trimEnd('/')
             }
-            return max
+            return max to root
         }
-        val firstHtml = fetch(targetUrl)
-        val byUrl = LinkedHashMap<String, Pair<Double, String>>()
-        parsePage(firstHtml).forEach { byUrl[it.second] = it }
-        val maxPage = maxPageOf(firstHtml)
-        if (maxPage > 1) {
-            val root = targetUrl.trimEnd('/')
-            var addedOnPage2 = false
-            for (page in 2..minOf(maxPage, 25)) {
-                val pretty = runCatching { fetch("$root/page/$page/") }.getOrNull()
-                var pageEps = pretty?.let { parsePage(it) } ?: emptyList()
-                val newOnes = pageEps.filter { it.second !in byUrl }
-                if (page == 2 && newOnes.isEmpty()) {
-                    // Site pode ignorar ?paged= ou /page/: tenta a forma query.
-                    val queried = runCatching { fetch("$targetUrl?paged=$page") }.getOrNull()
-                    pageEps = queried?.let { parsePage(it) } ?: pageEps
+        fun oldSlugRoot(first: FetchedPage, root: String): String {
+            val doc = Jsoup.parse(first.html, base)
+            val slug = titleSlug(doc.selectFirst("h1")?.text().orEmpty())
+            if (slug.isBlank()) return root
+            val candidate = "$base/anime/a/$slug"
+            if (!allowedDigitalUrl(candidate)) return root
+            val page = runCatching { fetchPage(candidate) }.getOrNull() ?: return root
+            if (page.finalUrl.trimEnd('/') != first.finalUrl.trimEnd('/')) return root
+            return candidate
+        }
+        fun paginationFormat(first: FetchedPage, root: String, listed: List<String>): (Int) -> String {
+            val pretty: (String) -> (Int) -> String = { r -> { page -> "$r/page/$page/" } }
+            val prettyProbe = "$root/page/2/"
+            if (allowedDigitalUrl(prettyProbe) &&
+                runCatching { fetch(prettyProbe) }.isSuccess
+            ) {
+                return pretty(root)
+            }
+            val listedSet = listed.toSet()
+            val finalBase = first.finalUrl.trimEnd('/')
+            if (finalBase.isNotBlank() && !finalBase.contains('?')) {
+                val queryProbe = "$finalBase?paged=2"
+                if (allowedDigitalUrl(queryProbe)) {
+                    val more = runCatching { fetch(queryProbe) }
+                        .getOrNull()
+                        ?.let(::parsePage)
+                        .orEmpty()
+                    if (more.any { it.second !in listedSet }) {
+                        return { page -> "$finalBase?paged=$page" }
+                    }
                 }
+            }
+            return pretty(oldSlugRoot(first, root))
+        }
+        val first = fetchPage(targetUrl)
+        val byUrl = LinkedHashMap<String, Pair<Double, String>>()
+        parsePage(first.html).forEach { byUrl[it.second] = it }
+        val (maxPage, pageRoot) = pageInfo(first.html)
+        if (maxPage > 1) {
+            val root = pageRoot?.takeIf { allowedDigitalUrl(it) } ?: targetUrl.trimEnd('/')
+            val pageUrl = paginationFormat(first, root, byUrl.values.map { it.second })
+            for (page in 2..minOf(maxPage, 25)) {
+                val url = pageUrl(page)
+                if (!allowedDigitalUrl(url)) continue
+                val pageEps = runCatching { fetch(url) }
+                    .getOrNull()
+                    ?.let(::parsePage)
+                    .orEmpty()
                 val fresh = pageEps.filter { it.second !in byUrl }
-                if (page == 2) addedOnPage2 = fresh.isNotEmpty()
-                if (!addedOnPage2 && page == 2) break
                 if (fresh.isEmpty()) break
                 fresh.forEach { byUrl[it.second] = it }
             }
@@ -265,10 +324,22 @@ object AnimesDigitalSource {
                     ),
                     allowedHosts = UrlPolicy.ANIMES_DIGITAL_PLAYER_HOSTS,
                 )
-                val file = playerFile.find(page)?.groupValues?.get(1)?.replace("\\/", "/")
-                if (file != null && file.contains(".m3u8") &&
-                    UrlPolicy.isAllowedHttps(file, resolveDns = true)
-                ) {
+                val file = playerFile.findAll(page).asSequence()
+                    .mapNotNull { m ->
+                        m.groupValues.getOrNull(1)?.trim()?.replace("\\/", "/")
+                    }
+                    .mapNotNull { raw ->
+                        runCatching {
+                            val checked = UrlPolicy.requireAllowedHttps(
+                                raw,
+                                allowedHosts = null,
+                                resolveDns = true,
+                            ).toString()
+                            if (isPlaylistPath(checked)) checked else null
+                        }.getOrNull()
+                    }
+                    .firstOrNull()
+                if (file != null) {
                     playlist = file
                 } else {
                     playlistError = "a página do player 1 não informou a playlist"
@@ -296,6 +367,15 @@ object AnimesDigitalSource {
         if (!text.trimStart().startsWith("#EXTM3U")) {
             throw AnimesFhdSource.SourceException("AnimesDigital: o link do vídeo não é uma playlist válida (expirado?).")
         }
+        try {
+            probeFirstSegment(playlist, text)
+        } catch (e: Exception) {
+            if (e is InterruptedException) throw e
+            throw AnimesFhdSource.SourceException(
+                "AnimesDigital: o servidor de vídeo não respondeu para este episódio. " +
+                    "Tente outro episódio ou outra fonte.",
+            )
+        }
         val variants = AnimeFireSource.parseVariants(text, playlist)
         return if (variants.isEmpty()) {
             listOf(
@@ -315,12 +395,75 @@ object AnimesDigitalSource {
         }
     }
 
+    private fun isPlaylistPath(raw: String): Boolean =
+        runCatching { URL(raw).path.lowercase(Locale.ROOT).endsWith(".m3u8") }.getOrDefault(false)
+
+    private fun firstNonCommentUri(playlistUrl: String, playlistText: String): String? {
+        for (line in playlistText.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            return URL(URL(playlistUrl), trimmed).toString()
+        }
+        return null
+    }
+
+    private fun probeFirstSegment(playlistUrl: String, playlistText: String) {
+        var candidate = firstNonCommentUri(playlistUrl, playlistText)
+            ?: throw IOException("playlist sem vídeo")
+        if (isPlaylistPath(candidate)) {
+            val variantUrl = UrlPolicy.requireAllowedHttps(
+                candidate,
+                allowedHosts = null,
+                resolveDns = true,
+            ).toString()
+            val variantText = fetch(variantUrl, referer = playerReferer, allowedHosts = null)
+            candidate = firstNonCommentUri(variantUrl, variantText)
+                ?: throw IOException("variant sem vídeo")
+        }
+        val segmentUrl = UrlPolicy.requireAllowedHttps(
+            candidate,
+            allowedHosts = null,
+            resolveDns = true,
+        ).toString()
+        val conn = UrlPolicy.openHttpsConnection(
+            rawUrl = segmentUrl,
+            allowedHosts = null,
+            resolveDns = true,
+            connectTimeoutMs = 8_000,
+            readTimeoutMs = 8_000,
+        ) { conn ->
+            conn.setRequestProperty("User-Agent", userAgent)
+            conn.setRequestProperty("Accept-Language", acceptLanguage)
+            conn.setRequestProperty("Referer", playerReferer)
+            conn.setRequestProperty("Accept", "*/*")
+            conn.setRequestProperty("Range", "bytes=0-0")
+        }
+        try {
+            val code = conn.responseCode
+            if (code != 200 && code != 206) {
+                throw IOException("HTTP $code no segmento")
+            }
+            runCatching {
+                conn.inputStream.use { it.read() }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun fetch(
         target: String,
         referer: String = "$base/",
         extra: Map<String, String> = emptyMap(),
         allowedHosts: Set<String>? = UrlPolicy.ANIMES_DIGITAL_HOSTS,
-    ): String {
+    ): String = fetchPage(target, referer, extra, allowedHosts).html
+
+    private fun fetchPage(
+        target: String,
+        referer: String = "$base/",
+        extra: Map<String, String> = emptyMap(),
+        allowedHosts: Set<String>? = UrlPolicy.ANIMES_DIGITAL_HOSTS,
+    ): FetchedPage {
         var attempt = 0
         while (true) {
             try {
@@ -351,7 +494,7 @@ object AnimesDigitalSource {
                             "A AnimesDigital mostrou bloqueio anti-bot (Cloudflare). Tente mais tarde ou outra fonte.",
                         )
                     }
-                    return body
+                    return FetchedPage(body, conn.url?.toString() ?: target)
                 } finally {
                     conn.disconnect()
                 }
