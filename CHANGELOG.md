@@ -1,5 +1,9 @@
 # Changelog — Maou
 
+## 1.0.28 — correção do botão "Próximo ep." ao retomar
+
+- **Continuar na Biblioteca com fila de episódios**: ao abrir um episódio pela aba **Continuar**, `ResumeQueue.kt` carrega a fila da fonte com cache e fallback, garantindo o episódio atual na fila. O botão **Próximo ep.** volta a aparecer e a avançar ao retomar, preservando `positionMs`, `versionKey`, `sourceId` e as validações do `UrlPolicy`; o último episódio segue sem ação de próximo.
+
 ## 1.0.27 — atualização in-app corrigida e navegação reorganizada
 
 - **Fluxo de atualização in-app corrigido**: `UpdateInstallReceiver` registrado no manifest trata `STATUS_PENDING_USER_ACTION` e abre a confirmação do instalador via `PackageInstaller`; antes, o `PendingIntent` não tinha receiver e a instalação nunca chegava à tela do Android.

@@ -1766,26 +1766,49 @@ fun ContinueWatchingScreen(
     var pendingRemove by remember { mutableStateOf<WatchProgress?>(null) }
 
     fun play(entry: WatchProgress) {
+        if (busyUrl != null) return
         msg = null
+        busyUrl = entry.episodeUrl
         val sourceId = entry.source.ifBlank { AnimesFhdSource.name }
-        val animeForKey = AnimesFhdSource.AnimeItem(
+        val anime = AnimesFhdSource.AnimeItem(
             id = if (sourceId == AnimesFhdSource.name) Store.idFromUrl(entry.animeUrl) ?: 0 else 0,
             title = entry.title, coverUrl = entry.coverUrl, category = "", year = 0,
             audios = emptyList(), sourceId = sourceId, animeUrl = entry.animeUrl,
         )
-        onRequestPlay(
-            PlayTarget(
-                animeTitle = entry.title,
-                animeUrl = entry.animeUrl,
-                coverUrl = entry.coverUrl,
-                episodeNumber = entry.episodeNumber,
-                episodeUrl = entry.episodeUrl,
-                episodeId = Store.idFromUrl(entry.episodeUrl) ?: 0,
-                basePositionMs = entry.positionMs,
-                versionKey = entry.variantKey.ifBlank { Sources.defaultVersionKey(animeForKey) },
-                sourceId = sourceId,
-            ),
-        )
+        val versionKey = entry.variantKey.ifBlank { Sources.defaultVersionKey(anime) }
+        val episodeId = Store.idFromUrl(entry.episodeUrl) ?: 0
+        scope.launch {
+            try {
+                val queue = loadEpisodeQueueForResume(
+                    context = context,
+                    anime = anime,
+                    versionKey = versionKey,
+                    currentEpisodeNumber = entry.episodeNumber,
+                    currentEpisodeUrl = entry.episodeUrl,
+                    currentEpisodeId = episodeId,
+                )
+                onRequestPlay(
+                    PlayTarget(
+                        animeTitle = entry.title,
+                        animeUrl = entry.animeUrl,
+                        coverUrl = entry.coverUrl,
+                        episodeNumber = entry.episodeNumber,
+                        episodeUrl = entry.episodeUrl,
+                        episodeId = episodeId,
+                        basePositionMs = entry.positionMs,
+                        versionKey = versionKey,
+                        sourceId = sourceId,
+                        episodeQueue = queue,
+                    ),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                msg = "Não consegui carregar os episódios: ${e.message ?: "tente de novo"}"
+            } finally {
+                busyUrl = null
+            }
+        }
     }
 
     fun playNext(entry: WatchProgress) {
@@ -1794,6 +1817,7 @@ fun ContinueWatchingScreen(
             msg = "Não consegui achar o próximo episódio deste item."
             return
         }
+        if (busyUrl != null) return
         busyUrl = entry.episodeUrl
         msg = null
         scope.launch {
@@ -1804,10 +1828,16 @@ fun ContinueWatchingScreen(
                     title = entry.title, coverUrl = entry.coverUrl, category = "", year = 0,
                     audios = emptyList(), sourceId = sourceId, animeUrl = entry.animeUrl,
                 )
-                val eps = withContext(Dispatchers.IO) {
-                    Sources.episodes(anime, Sources.defaultVersionKey(anime)).second
-                }
-                val next = eps.filter { it.number > current }.minByOrNull { it.number }
+                val versionKey = entry.variantKey.ifBlank { Sources.defaultVersionKey(anime) }
+                val queue = loadEpisodeQueueForResume(
+                    context = context,
+                    anime = anime,
+                    versionKey = versionKey,
+                    currentEpisodeNumber = entry.episodeNumber,
+                    currentEpisodeUrl = entry.episodeUrl,
+                    currentEpisodeId = Store.idFromUrl(entry.episodeUrl) ?: 0,
+                )
+                val next = queue.filter { it.number > current }.minByOrNull { it.number }
                 if (next == null) {
                     msg = "Você já está no último episódio de ${entry.title}."
                     return@launch
@@ -1821,10 +1851,13 @@ fun ContinueWatchingScreen(
                         episodeUrl = next.effectiveUrl,
                         episodeId = next.id,
                         basePositionMs = 0,
-                        versionKey = entry.variantKey.ifBlank { Sources.defaultVersionKey(anime) },
-                        sourceId = sourceId,
+                        versionKey = versionKey,
+                        sourceId = next.sourceId.ifBlank { sourceId },
+                        episodeQueue = queue,
                     ),
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: AnimesFhdSource.SourceException) {
                 msg = e.message
             } catch (e: Exception) {
