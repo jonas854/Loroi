@@ -1,5 +1,10 @@
 # Changelog — Maou
 
+## 1.0.31 — correção da abertura do instalador e status em tempo real
+
+- **`UpdateInstallReceiver.kt`**: corrigida a leitura do `Intent` de confirmação em `STATUS_PENDING_USER_ACTION`, trocando a chave incorreta `android.content.pm.extra.INTENT` por `Intent.EXTRA_INTENT` (`android.intent.extra.INTENT`), para abrir a tela de confirmação do instalador do sistema; incluída leitura segura de `PackageInstaller.EXTRA_STATUS_MESSAGE` sem expor o conteúdo em log.
+- **`UpdateChecker.kt` e `MainActivity.kt`**: novo `InstallStatus(message, isError)` persistido e emitido por `SharedFlow`, exibindo erros e cancelamentos imediatamente na UI sem aguardar o próximo `ON_RESUME`.
+
 ## 1.0.30 — Home com lançamentos reais e atualização
 
 - **Feed real de lançamentos na AnimeFire**: `AnimeFireSource.kt` ganhou `releaseFeed()` usando `/animes/lancamentos` via `UrlPolicy`; `recentEpisodes` é ordenado por `last_episode_at desc` e `recentAdded` por `published_at desc`, em vez de reaproveitar a busca vazia de populares.

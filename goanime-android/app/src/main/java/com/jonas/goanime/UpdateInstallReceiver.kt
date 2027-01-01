@@ -19,6 +19,9 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             PackageInstaller.EXTRA_STATUS,
             PackageInstaller.STATUS_FAILURE,
         )
+        val statusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+            ?.trim()
+            .orEmpty()
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirmation = confirmationIntent(intent)
@@ -26,6 +29,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     val opened = runCatching { context.startActivity(confirmation) }.isSuccess
                     if (opened) {
+                        Log.i(TAG, "Tela de confirmação do instalador aberta.")
                         UpdateChecker.recordInstallStatus(
                             context,
                             "Confirme a instalação na tela do Android.",
@@ -35,12 +39,19 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                         UpdateChecker.recordInstallStatus(
                             context,
                             "Não foi possível abrir a tela de instalação do Android.",
+                            isError = true,
                         )
                     }
                 } else {
+                    Log.e(
+                        TAG,
+                        "STATUS_PENDING_USER_ACTION sem EXTRA_INTENT " +
+                            "(statusMessagePresent=${statusMessage.isNotBlank()}).",
+                    )
                     UpdateChecker.recordInstallStatus(
                         context,
-                        "O instalador do Android não enviou a tela de confirmação.",
+                        "Não foi possível abrir a confirmação de instalação do Android.",
+                        isError = true,
                     )
                 }
             }
@@ -50,13 +61,22 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
                 Log.w(TAG, "Instalação da atualização cancelada (status=$status).")
-                UpdateChecker.recordInstallStatus(context, "Instalação cancelada.")
+                UpdateChecker.recordInstallStatus(
+                    context,
+                    "Instalação cancelada.",
+                    isError = true,
+                )
             }
             else -> {
-                Log.w(TAG, "Falha na instalação da atualização (status=$status).")
+                Log.w(
+                    TAG,
+                    "Falha na instalação da atualização " +
+                        "(status=$status, statusMessagePresent=${statusMessage.isNotBlank()}).",
+                )
                 UpdateChecker.recordInstallStatus(
                     context,
                     "Não foi possível instalar a atualização. Tente baixar novamente.",
+                    isError = true,
                 )
             }
         }
@@ -64,15 +84,14 @@ class UpdateInstallReceiver : BroadcastReceiver() {
 
     private fun confirmationIntent(intent: Intent): Intent? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(EXTRA_CONFIRMATION_INTENT, Intent::class.java)
+            intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
         } else {
             @Suppress("DEPRECATION")
-            intent.getParcelableExtra(EXTRA_CONFIRMATION_INTENT)
+            intent.getParcelableExtra(Intent.EXTRA_INTENT)
         }
     }
 
     companion object {
         private const val TAG = "MaouUpdate"
-        private const val EXTRA_CONFIRMATION_INTENT = "android.content.pm.extra.INTENT"
     }
 }

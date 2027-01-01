@@ -13,6 +13,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 
 object UpdateChecker {
     private const val TAG = "MaouUpdate"
@@ -39,6 +41,12 @@ object UpdateChecker {
     private const val KEY_HTML_URL = "html_url"
     private const val KEY_RELEASE_NOTES = "release_notes"
     private const val KEY_INSTALL_STATUS = "install_status"
+    private const val KEY_INSTALL_STATUS_ERROR = "install_status_error"
+
+    data class InstallStatus(val message: String, val isError: Boolean)
+
+    private val _installStatusEvents = MutableSharedFlow<InstallStatus>(extraBufferCapacity = 1)
+    val installStatusEvents: SharedFlow<InstallStatus> get() = _installStatusEvents
 
     data class ReleaseInfo(
         val tagName: String,
@@ -467,20 +475,33 @@ object UpdateChecker {
         }
     }
 
-    internal fun recordInstallStatus(context: Context, message: String) {
+    internal fun recordInstallStatus(
+        context: Context,
+        message: String,
+        isError: Boolean = false,
+    ) {
+        val status = InstallStatus(message, isError)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putString(KEY_INSTALL_STATUS, message)
+            .putString(KEY_INSTALL_STATUS, status.message)
+            .putBoolean(KEY_INSTALL_STATUS_ERROR, status.isError)
             .apply()
+        _installStatusEvents.tryEmit(status)
     }
 
     /** Lê e limpa o último resultado enviado pelo instalador do sistema. */
-    fun consumeInstallStatus(context: Context): String? {
+    fun consumeInstallStatus(context: Context): InstallStatus? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val message = prefs.getString(KEY_INSTALL_STATUS, null)?.takeIf { it.isNotBlank() }
-        if (message != null) {
-            prefs.edit().remove(KEY_INSTALL_STATUS).apply()
-        }
-        return message
+            ?: return null
+        val status = InstallStatus(
+            message = message,
+            isError = prefs.getBoolean(KEY_INSTALL_STATUS_ERROR, false),
+        )
+        prefs.edit()
+            .remove(KEY_INSTALL_STATUS)
+            .remove(KEY_INSTALL_STATUS_ERROR)
+            .apply()
+        return status
     }
 
     private fun verifyApk(context: Context, file: File): Boolean {

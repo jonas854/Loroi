@@ -440,6 +440,17 @@ fun GoAnimeApp() {
     }
 
     LaunchedEffect(Unit) {
+        UpdateChecker.consumeInstallStatus(context)?.let { status ->
+            updateStatusMsg = status.message
+            updateStatusIsError = status.isError
+        }
+        UpdateChecker.installStatusEvents.collect { status ->
+            updateStatusMsg = status.message
+            updateStatusIsError = status.isError
+        }
+    }
+
+    LaunchedEffect(Unit) {
         if (UpdateChecker.shouldAutoCheck(context)) {
             val result = withContext(Dispatchers.IO) {
                 UpdateChecker.checkLatestRelease(context, force = false)
@@ -562,9 +573,9 @@ fun GoAnimeApp() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 canInstallPackages = UpdateChecker.canRequestPackageInstalls(context)
-                UpdateChecker.consumeInstallStatus(context)?.let { msg ->
-                    updateStatusMsg = msg
-                    updateStatusIsError = msg.startsWith("Não")
+                UpdateChecker.consumeInstallStatus(context)?.let { status ->
+                    updateStatusMsg = status.message
+                    updateStatusIsError = status.isError
                 }
                 playSession?.let { session ->
                     val elapsed = SystemClock.elapsedRealtime() - session.startElapsedMs
