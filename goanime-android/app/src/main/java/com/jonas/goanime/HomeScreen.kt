@@ -237,7 +237,10 @@ fun HomeScreen(
             trending = base.trending.map(::merge),
             recentEpisodes = base.recentEpisodes.map(::merge),
             recentAdded = base.recentAdded.map(::merge),
-            genres = (base.genres + ani.genres).distinct().take(18),
+            genres = (base.genres + ani.genres)
+                .filterNot { isBlockedAniListGenre(it) }
+                .distinct()
+                .take(18),
         )
     }
 
@@ -280,6 +283,11 @@ fun HomeScreen(
 
     LaunchedEffect(selectedGenre) {
         val genre = selectedGenre ?: run { genreItems = emptyList(); return@LaunchedEffect }
+        if (isBlockedAniListGenre(genre)) {
+            genreItems = emptyList()
+            genreLoading = false
+            return@LaunchedEffect
+        }
         genreLoading = true
         val aniListGenre = when (genre) {
             "Ação" -> "Action"

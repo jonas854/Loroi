@@ -257,7 +257,7 @@ object CacheStore {
                 recentAdded = readList("recentAdded"),
                 genres = root.optJSONArray("genres")?.let { a ->
                     List(a.length()) { a.optString(it) }
-                }.orEmpty(),
+                }.orEmpty().filterNot { isBlockedAniListGenre(it) },
                 savedAtEpochMs = root.optLong("savedAtEpochMs"),
             )
             // Snapshots antigos podem ter título literal "null"/"Anime" (ex.:
@@ -300,7 +300,7 @@ object CacheStore {
             .put("trending", writeList(home.trending))
             .put("recentEpisodes", writeList(home.recentEpisodes))
             .put("recentAdded", writeList(home.recentAdded))
-            .put("genres", JSONArray(home.genres))
+            .put("genres", JSONArray(home.genres.filterNot { isBlockedAniListGenre(it) }))
         val file = File(directory(context), "home-snapshot.json")
         file.writeText(root.toString())
         file.setLastModified(home.savedAtEpochMs)

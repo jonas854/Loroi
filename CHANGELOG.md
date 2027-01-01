@@ -1,5 +1,9 @@
 # Changelog — Maou
 
+## 1.0.29 — bloqueio do gênero Hentai no catálogo
+
+- **Gênero Hentai bloqueado sem filtro global**: o gênero é removido da lista do AniList e bloqueado em `searchByGenre` (`AniList.kt`), descartado na Home (`HomeScreen.kt`) e saneado nos snapshots de cache (`CacheStore.kt`), sem aplicar filtro global `isAdult: false` que pudesse esconder títulos borderline em outras abas.
+
 ## 1.0.28 — correção do botão "Próximo ep." ao retomar
 
 - **Continuar na Biblioteca com fila de episódios**: ao abrir um episódio pela aba **Continuar**, `ResumeQueue.kt` carrega a fila da fonte com cache e fallback, garantindo o episódio atual na fila. O botão **Próximo ep.** volta a aparecer e a avançar ao retomar, preservando `positionMs`, `versionKey`, `sourceId` e as validações do `UrlPolicy`; o último episódio segue sem ação de próximo.

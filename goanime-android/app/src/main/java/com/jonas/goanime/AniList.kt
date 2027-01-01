@@ -57,6 +57,10 @@ data class AniListAnime(
     }
 }
 
+/** AniList expõe gêneros cujo catálogo adulto não é coberto pelas fontes do app. */
+internal fun isBlockedAniListGenre(genre: String): Boolean =
+    genre.trim().equals("Hentai", ignoreCase = true)
+
 /** Título válido: nunca blank, literal "null", "Anime" genérico nem "Anime <id>". */
 internal fun validAnimeTitle(raw: String?): String? {
     val value = raw?.trim() ?: return null
@@ -185,11 +189,14 @@ object AniListClient {
         )
     }
 
-    fun searchByGenre(genre: String): List<AniListAnime> = queryMedia(
-        """
-        query(${"$"}genre:String){ Page(perPage:18){ media(sort:TRENDING_DESC,type:ANIME,genre:${"$"}genre){ ${mediaFields()} } } }
-        """.trimIndent(), JSONObject().put("genre", genre),
-    )
+    fun searchByGenre(genre: String): List<AniListAnime> {
+        if (isBlockedAniListGenre(genre)) return emptyList()
+        return queryMedia(
+            """
+            query(${"$"}genre:String){ Page(perPage:18){ media(sort:TRENDING_DESC,type:ANIME,genre:${"$"}genre){ ${mediaFields()} } } }
+            """.trimIndent(), JSONObject().put("genre", genre),
+        )
+    }
 
     private fun mediaFields() =
         "id title{romaji english native} coverImage{extraLarge large} bannerImage " +
@@ -198,7 +205,8 @@ object AniListClient {
     private fun queryGenres(): List<String> {
         val root = post("query { GenreCollection }")
         val arr = root.getJSONObject("data").getJSONArray("GenreCollection")
-        return List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+        return List(arr.length()) { arr.optString(it) }
+            .filter { it.isNotBlank() && !isBlockedAniListGenre(it) }
     }
 
     private fun queryRecentEpisodes(now: Int): List<AniListAnime> {
