@@ -23,13 +23,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -160,6 +163,7 @@ private fun PosterAnimeCard(item: AniListAnime, onOpen: (AniListAnime) -> Unit) 
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onOpenAnime: (AniListAnime) -> Unit,
@@ -180,30 +184,36 @@ fun HomeScreen(
     }
 
     fun animeFireHome(): AniListHome {
-        val items: List<AnimesFhdSource.AnimeItem> = Sources.search(AnimeFireSource.name, "")
-        val converted = items.mapNotNull { animeItem ->
-            // Cadeia: título da fonte -> slug formatado da URL. Nunca "Anime".
-            val title = validAnimeTitle(animeItem.title)
-                ?: formatSlugTitle(animeItem.effectiveUrl)
-                ?: return@mapNotNull null
-            AniListAnime(
-                id = animeItem.effectiveUrl.hashCode().toLong(),
-                title = title,
-                coverUrl = animeItem.coverUrl,
-                bannerUrl = animeItem.coverUrl,
-                description = animeItem.description.replace("null", "", ignoreCase = true).trim(),
-                score = null,
-                year = animeItem.year.takeIf { it > 0 },
-                genres = animeItem.category.split(",", "•").map { it.trim() }.filter { it.isNotBlank() },
-                sourceUrl = animeItem.effectiveUrl,
-            )
-        }
-        val genres = converted.flatMap { it.genres }.distinct()
+        fun convert(items: List<AnimesFhdSource.AnimeItem>): List<AniListAnime> =
+            items.mapNotNull { animeItem ->
+                // Cadeia: título da fonte -> slug formatado da URL. Nunca "Anime".
+                val title = validAnimeTitle(animeItem.title)
+                    ?: formatSlugTitle(animeItem.effectiveUrl)
+                    ?: return@mapNotNull null
+                AniListAnime(
+                    id = animeItem.effectiveUrl.hashCode().toLong(),
+                    title = title,
+                    coverUrl = animeItem.coverUrl,
+                    bannerUrl = animeItem.coverUrl,
+                    description = animeItem.description.replace("null", "", ignoreCase = true).trim(),
+                    score = null,
+                    year = animeItem.year.takeIf { it > 0 },
+                    genres = animeItem.category.split(",", "•").map { it.trim() }.filter { it.isNotBlank() },
+                    sourceUrl = animeItem.effectiveUrl,
+                )
+            }
+        val converted = convert(Sources.search(AnimeFireSource.name, ""))
+        val feed = runCatching { AnimeFireSource.releaseFeed() }.getOrNull()
+        val recentEpisodes = feed?.recentEpisodes?.let(::convert).orEmpty()
+            .ifEmpty { converted }
+        val recentAdded = feed?.recentAdded?.let(::convert).orEmpty()
+            .ifEmpty { converted.reversed() }
+        val genres = (converted + recentAdded).flatMap { it.genres }.distinct()
             .ifEmpty { listOf("Ação", "Aventura", "Comédia", "Drama", "Romance") }
         return AniListHome(
             trending = converted,
-            recentEpisodes = converted,
-            recentAdded = converted.reversed(),
+            recentEpisodes = recentEpisodes,
+            recentAdded = recentAdded,
             genres = genres.take(18),
             savedAtEpochMs = System.currentTimeMillis(),
         )
@@ -279,7 +289,7 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(Unit) { refresh(force = false) }
+    LaunchedEffect(Unit) { refresh(force = true) }
 
     LaunchedEffect(selectedGenre) {
         val genre = selectedGenre ?: run { genreItems = emptyList(); return@LaunchedEffect }
@@ -327,6 +337,11 @@ fun HomeScreen(
     }
 
     val featured = home.trending.firstOrNull { !it.bannerUrl.isNullOrBlank() } ?: home.trending.firstOrNull()
+    PullToRefreshBox(
+        isRefreshing = loading,
+        onRefresh = { scope.launch { refresh(force = true) } },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     LazyColumn(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         item {
             Column {
@@ -456,33 +471,39 @@ fun HomeScreen(
 
         item { HomeSectionTitle("Em alta") }
         item {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(horizontal = 16.dp),
-            ) {
-                items(home.trending, key = { "trending-${it.id}" }) { item -> WideAnimeCard(item, onOpen = onOpenAnime) }
+            key(home.savedAtEpochMs) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                ) {
+                    items(home.trending, key = { "trending-${it.id}" }) { item -> WideAnimeCard(item, onOpen = onOpenAnime) }
+                }
             }
         }
 
         item { HomeSectionTitle("Novos episódios") }
         item {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(horizontal = 16.dp),
-            ) {
-                items(home.recentEpisodes, key = { "episode-${it.id}-${it.episodeNumber}" }) { item ->
-                    WideAnimeCard(item, onOpen = onOpenAnime)
+            key(home.savedAtEpochMs) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                ) {
+                    items(home.recentEpisodes, key = { "episode-${it.id}-${it.episodeNumber}" }) { item ->
+                        WideAnimeCard(item, onOpen = onOpenAnime)
+                    }
                 }
             }
         }
 
         item { HomeSectionTitle("Recém adicionados") }
         item {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(horizontal = 16.dp),
-            ) {
-                items(home.recentAdded, key = { "recent-${it.id}" }) { item -> PosterAnimeCard(item, onOpenAnime) }
+            key(home.savedAtEpochMs) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                ) {
+                    items(home.recentAdded, key = { "recent-${it.id}" }) { item -> PosterAnimeCard(item, onOpenAnime) }
+                }
             }
         }
 
@@ -495,11 +516,13 @@ fun HomeScreen(
             if (itemsForGenre.isNotEmpty()) {
                 item { HomeSectionTitle(label) }
                 item {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    ) {
-                        items(itemsForGenre, key = { "$label-${it.id}" }) { item -> PosterAnimeCard(item, onOpenAnime) }
+                    key(home.savedAtEpochMs) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        ) {
+                            items(itemsForGenre, key = { "$label-${it.id}" }) { item -> PosterAnimeCard(item, onOpenAnime) }
+                        }
                     }
                 }
             }
@@ -515,5 +538,6 @@ fun HomeScreen(
             )
             Spacer(Modifier.height(12.dp))
         }
+    }
     }
 }

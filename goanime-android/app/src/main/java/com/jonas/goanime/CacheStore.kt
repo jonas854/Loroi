@@ -13,7 +13,7 @@ import java.security.MessageDigest
  * evicção LRU sem reescrever um arquivo único grande.
  */
 object CacheStore {
-    const val HOME_TTL_MS = 3L * 60L * 60L * 1000L
+    const val HOME_TTL_MS = 15L * 60L * 1000L
     const val EPISODES_TTL_MS = 6L * 60L * 60L * 1000L
     const val METADATA_TTL_MS = 30L * 24L * 60L * 60L * 1000L
     const val COVERS_TTL_MS = 30L * 24L * 60L * 60L * 1000L

@@ -25,45 +25,97 @@ object AnimeFireSource {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
         val obj = getJson("$apiBase/animes/pesquisar?q=$q&v=3")
         val arr = obj.optJSONArray("data") ?: return emptyList()
-        val out = mutableListOf<AnimesFhdSource.AnimeItem>()
-        for (i in 0 until arr.length()) {
-            val a = arr.getJSONObject(i)
-            val id = a.optString("id")
-            val titles = a.optJSONObject("titles")
-            fun cleanCandidate(raw: String?): String? {
-                val v = raw?.trim() ?: return null
-                return v.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        return buildList {
+            for (i in 0 until arr.length()) {
+                parseItem(arr.getJSONObject(i))?.let(::add)
             }
-            val allTitles = mutableListOf<String>()
-            titles?.let { t ->
-                for (k in listOf("BR", "US", "JP")) {
-                    cleanCandidate(t.optString(k))?.let { v -> if (v !in allTitles) allTitles += v }
-                }
-                for (k in t.keys()) {
-                    cleanCandidate(t.optString(k))?.let { v -> if (v !in allTitles) allTitles += v }
-                }
-            }
-            val title = allTitles.firstOrNull() ?: continue
-            if (id.isBlank()) continue
-            val yearStr = a.optString("published_at").substringBefore("-")
-            val audios = a.optString("audio").split("&").map { it.trim().lowercase() }
-                .filter { it == "dublado" || it == "legendado" }
-            out += AnimesFhdSource.AnimeItem(
-                id = 0,
-                title = title,
-                coverUrl = a.optString("poster_src").ifBlank { null },
-                category = "",
-                year = yearStr.toIntOrNull() ?: 0,
-                audios = audios,
-                description = a.optString("description").ifBlank {
-                    a.optString("synopsis")
-                }.trim(),
-                sourceId = name,
-                animeUrl = "$siteBase/anime/$id",
-                altTitles = allTitles,
-            )
         }
-        return out
+    }
+
+    /**
+     * Feed de lançamentos: "Novos episódios" ordena por último episódio
+     * publicado e "Recém adicionados" por data de lançamento mais nova.
+     */
+    data class ReleaseFeed(
+        val recentEpisodes: List<AnimesFhdSource.AnimeItem>,
+        val recentAdded: List<AnimesFhdSource.AnimeItem>,
+    )
+
+    fun releaseFeed(): ReleaseFeed {
+        val obj = getJson("$apiBase/animes/lancamentos")
+        val arr = obj.optJSONObject("data")?.optJSONArray("animes")
+            ?: return ReleaseFeed(emptyList(), emptyList())
+        data class Release(
+            val item: AnimesFhdSource.AnimeItem,
+            val publishedAt: String,
+            val lastEpisodeAt: String,
+        )
+        val releases = buildList {
+            for (i in 0 until arr.length()) {
+                val a = arr.getJSONObject(i)
+                val item = parseItem(a) ?: continue
+                add(
+                    Release(
+                        item = item,
+                        publishedAt = a.optString("published_at"),
+                        lastEpisodeAt = a.optString("last_episode_at"),
+                    ),
+                )
+            }
+        }
+        return ReleaseFeed(
+            recentEpisodes = releases
+                .sortedWith(
+                    compareByDescending<Release> { it.lastEpisodeAt }
+                        .thenByDescending { it.publishedAt },
+                )
+                .take(30)
+                .map { it.item },
+            recentAdded = releases
+                .sortedWith(
+                    compareByDescending<Release> { it.publishedAt }
+                        .thenByDescending { it.lastEpisodeAt },
+                )
+                .take(30)
+                .map { it.item },
+        )
+    }
+
+    private fun parseItem(a: JSONObject): AnimesFhdSource.AnimeItem? {
+        val id = a.optString("id")
+        if (id.isBlank()) return null
+        val titles = a.optJSONObject("titles")
+        fun cleanCandidate(raw: String?): String? {
+            val v = raw?.trim() ?: return null
+            return v.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        }
+        val allTitles = mutableListOf<String>()
+        titles?.let { t ->
+            for (k in listOf("BR", "US", "JP")) {
+                cleanCandidate(t.optString(k))?.let { v -> if (v !in allTitles) allTitles += v }
+            }
+            for (k in t.keys()) {
+                cleanCandidate(t.optString(k))?.let { v -> if (v !in allTitles) allTitles += v }
+            }
+        }
+        val title = allTitles.firstOrNull() ?: return null
+        val yearStr = a.optString("published_at").substringBefore("-")
+        val audios = a.optString("audio").split("&").map { it.trim().lowercase() }
+            .filter { it == "dublado" || it == "legendado" }
+        return AnimesFhdSource.AnimeItem(
+            id = 0,
+            title = title,
+            coverUrl = a.optString("poster_src").ifBlank { null },
+            category = "",
+            year = yearStr.toIntOrNull() ?: 0,
+            audios = audios,
+            description = a.optString("description").ifBlank {
+                a.optString("synopsis")
+            }.trim(),
+            sourceId = name,
+            animeUrl = "$siteBase/anime/$id",
+            altTitles = allTitles,
+        )
     }
 
     /**

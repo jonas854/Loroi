@@ -1,5 +1,11 @@
 # Changelog — Maou
 
+## 1.0.30 — Home com lançamentos reais e atualização
+
+- **Feed real de lançamentos na AnimeFire**: `AnimeFireSource.kt` ganhou `releaseFeed()` usando `/animes/lancamentos` via `UrlPolicy`; `recentEpisodes` é ordenado por `last_episode_at desc` e `recentAdded` por `published_at desc`, em vez de reaproveitar a busca vazia de populares.
+- **Atualização da Home**: `HomeScreen.kt` usa o feed real com fallback, executa `refresh(force = true)` ao abrir, adiciona `PullToRefreshBox` para puxar e atualizar e usa `key(home.savedAtEpochMs)` para resetar as trilhas ao renovar o snapshot.
+- **Cache mais responsivo**: `CacheStore.kt` reduz o `HOME_TTL_MS` de `3h` para `15m`, mantendo o bloqueio do gênero Hentai.
+
 ## 1.0.29 — bloqueio do gênero Hentai no catálogo
 
 - **Gênero Hentai bloqueado sem filtro global**: o gênero é removido da lista do AniList e bloqueado em `searchByGenre` (`AniList.kt`), descartado na Home (`HomeScreen.kt`) e saneado nos snapshots de cache (`CacheStore.kt`), sem aplicar filtro global `isAdult: false` que pudesse esconder títulos borderline em outras abas.
