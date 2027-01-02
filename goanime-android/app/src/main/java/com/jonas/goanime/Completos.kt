@@ -277,6 +277,7 @@ fun CompletosScreen(stats: CompletosStats) {
             items(
                 items = stats.completedAnimeGroups,
                 key = { "${it.source}|${it.animeKey}" },
+                contentType = { "completed-anime" },
             ) { group ->
                 Card(
                     modifier = Modifier

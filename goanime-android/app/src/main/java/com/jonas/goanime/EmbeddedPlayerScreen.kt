@@ -86,6 +86,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
@@ -780,7 +783,11 @@ fun EmbeddedPlayerScreen(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { controlsVisible = !controlsVisible },
+                role = Role.Button,
+            ) { controlsVisible = !controlsVisible }
+            .semantics {
+                contentDescription = if (controlsVisible) "Ocultar controles" else "Mostrar controles"
+            },
     ) {
         AndroidView(
             factory = { ctx ->
@@ -1126,7 +1133,7 @@ fun EmbeddedPlayerScreen(
                         modifier = Modifier
                             .size(54.dp)
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(role = Role.Button) {
                                 val targetPos = (readSafePosition() - 10_000L).coerceAtLeast(0L)
                                 exoPlayer.seekTo(targetPos)
                                 currentPosMs = targetPos
@@ -1174,7 +1181,7 @@ fun EmbeddedPlayerScreen(
                         modifier = Modifier
                             .size(54.dp)
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(role = Role.Button) {
                                 val maxPos = readSafeDuration()
                                 val raw = readSafePosition() + 10_000L
                                 val targetPos = if (maxPos > 0L) raw.coerceAtMost(maxPos) else raw
@@ -1210,7 +1217,7 @@ fun EmbeddedPlayerScreen(
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 100.dp)
                             .clip(RoundedCornerShape(50))
-                            .clickable {
+                            .clickable(role = Role.Button) {
                                 val safeDur = readSafeDuration().takeIf { it > 0L } ?: durationMs
                                 val from = readSafePosition()
                                 val cap = if (safeDur > 1_000L) safeDur - 1_000L else from + 85_000L
@@ -1479,7 +1486,7 @@ fun EmbeddedPlayerScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clickable { triggerNext("chip_3s") }
+                        .clickable(role = Role.Button) { triggerNext("chip_3s") }
                         .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 ) {
                     Icon(

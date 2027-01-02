@@ -16,6 +16,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +46,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.collectAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -111,6 +117,7 @@ import com.jonas.goanime.source.AnimesFhdSource
 import com.jonas.goanime.source.Sources
 import com.jonas.goanime.source.StreamOption
 import com.jonas.goanime.source.formatSize
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -293,7 +300,10 @@ fun GoAnimeApp() {
     var showSettings by remember { mutableStateOf(false) }
     var showBackups by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
-    var cacheBytes by remember { mutableStateOf(CacheStore.sizeBytes(context)) }
+    var cacheBytes by remember { mutableStateOf(0L) }
+    LaunchedEffect(context) {
+        cacheBytes = withContext(Dispatchers.IO) { CacheStore.sizeBytes(context.applicationContext) }
+    }
     val installedVersion = remember { UpdateChecker.installedVersionName(context) }
     var availableUpdate by remember {
         mutableStateOf(UpdateChecker.loadCachedAvailableUpdate(context))
@@ -946,10 +956,10 @@ fun GoAnimeApp() {
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
                 .distinct()
-            fun bestCandidate(sourceId: String): AnimesFhdSource.AnimeItem? {
+            suspend fun bestCandidate(sourceId: String): AnimesFhdSource.AnimeItem? {
                 val seen = linkedMapOf<String, AnimesFhdSource.AnimeItem>()
                 for (q in queryTitles.take(3)) {
-                    runCatching { Sources.search(sourceId, q) }
+                    runCatchingCancellable { Sources.search(sourceId, q) }
                         .getOrDefault(emptyList())
                         .forEach { seen[it.effectiveUrl] = it }
                 }
@@ -1071,8 +1081,12 @@ fun GoAnimeApp() {
                             )
                             TextButton(
                                 onClick = {
-                                    cacheBytes = CacheStore.sizeBytes(context)
                                     showSettings = true
+                                    scope.launch {
+                                        cacheBytes = withContext(Dispatchers.IO) {
+                                            CacheStore.sizeBytes(context.applicationContext)
+                                        }
+                                    }
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             ) {
@@ -1087,7 +1101,9 @@ fun GoAnimeApp() {
                     color = androidx.compose.ui.graphics.Color(0xFF000000),
                     modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth().height(58.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(58.dp).selectableGroup(),
+                    ) {
                         Tab.entries.forEach { tab ->
                             val tabSelected = selected == tab
                             val tabColor = if (tabSelected) {
@@ -1099,14 +1115,18 @@ fun GoAnimeApp() {
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxSize()
-                                    .clickable {
-                                        selected = tab
-                                        if (tab != Tab.BUSCAR) {
-                                            searchAnimeOpen = false
-                                            pendingAnime = null
-                                            animeOriginTab = Tab.BUSCAR
-                                        }
-                                    }
+                                    .selectable(
+                                        selected = tabSelected,
+                                        role = Role.Tab,
+                                        onClick = {
+                                            selected = tab
+                                            if (tab != Tab.BUSCAR) {
+                                                searchAnimeOpen = false
+                                                pendingAnime = null
+                                                animeOriginTab = Tab.BUSCAR
+                                            }
+                                        },
+                                    )
                                     .padding(vertical = 5.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
@@ -1481,10 +1501,14 @@ fun GoAnimeApp() {
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        CacheStore.clear(context)
-                        CoverCache.clear()
-                        cacheBytes = 0L
-                        confirmClearCache = false
+                        scope.launch {
+                            withIo {
+                                CacheStore.clear(context.applicationContext)
+                                CoverCache.clear()
+                            }
+                            cacheBytes = 0L
+                            confirmClearCache = false
+                        }
                     }) { Text("Limpar") }
                 },
                 dismissButton = {
@@ -1588,7 +1612,11 @@ fun StreamPickerSheet(
                 options.isEmpty() -> Text("Nenhuma fonte disponível para este episódio agora.")
                 else -> {
                     LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-            itemsIndexed(options, key = { index, opt -> "${opt.key}|${opt.url}|$index" }) { _, opt ->
+            itemsIndexed(
+                items = options,
+                key = { index, option -> "${option.key}|${option.url}|$index" },
+                contentType = { _, _ -> "stream-option" },
+            ) { _, opt ->
                             Card(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                                     .clickable { onChoose(opt) },
@@ -1633,7 +1661,7 @@ fun StreamPickerSheet(
                                         TextButton(
                                             onClick = { onChooseExternal(opt) },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(28.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp),
                                         ) {
                                             Text(
                                                 "Abrir em player externo",
@@ -1669,6 +1697,25 @@ private fun Placeholder(title: String, body: String) {
 
 private fun formatNumber(n: Double): String =
     if (n == n.toLong().toDouble()) n.toLong().toString() else n.toString()
+
+internal fun buildEpisodeRefs(
+    episodes: List<AnimesFhdSource.EpisodeItem>,
+): List<EpisodeRef> = episodes.map { EpisodeRef(formatNumber(it.number), it.effectiveUrl) }
+
+internal fun previousEpisodeRefs(
+    episodes: List<AnimesFhdSource.EpisodeItem>,
+    currentNumber: Double,
+): List<EpisodeRef> = episodes.asSequence()
+    .filter { it.number < currentNumber }
+    .distinctBy { it.effectiveUrl }
+    .map { EpisodeRef(formatNumber(it.number), it.effectiveUrl) }
+    .toList()
+
+internal fun episodeItemKey(
+    episode: AnimesFhdSource.EpisodeItem,
+    fallbackSource: String,
+): String = "${episode.sourceId.ifBlank { fallbackSource }}|${episode.effectiveUrl}|" +
+    "${formatNumber(episode.number)}|${episode.id}"
 
 @Composable
 fun BibliotecaScreen(
@@ -1709,6 +1756,7 @@ fun BibliotecaScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .selectableGroup()
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -1717,15 +1765,21 @@ fun BibliotecaScreen(
                     "completos" to "Completos (${completosStats.completedAnimes})",
                 ).forEach { (key, label) ->
                     val active = section == key
+                    val selectedContainer by animateColorAsState(
+                        targetValue = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        label = "library-section-$key",
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (active) MaterialTheme.colorScheme.primary
-                                else Color.Transparent,
+                            .background(selectedContainer)
+                            .selectable(
+                                selected = active,
+                                role = Role.Tab,
+                                onClick = { section = key },
                             )
-                            .clickable { section = key }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1894,7 +1948,11 @@ fun ContinueWatchingScreen(
             return@Column
         }
         LazyColumn(modifier = Modifier.padding(top = 10.dp)) {
-            itemsIndexed(watching, key = { index, w -> "${w.source}|${w.animeUrl}|$index" }) { _, w ->
+            items(
+                items = watching,
+                key = { "${it.source}|${normalizeAnimeKey(it.animeUrl)}|${it.variantKey}" },
+                contentType = { "watch-progress" },
+            ) { w ->
                 val busy = busyUrl == w.episodeUrl
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -1981,7 +2039,9 @@ fun ContinueWatchingScreen(
                         }
                         IconButton(
                             onClick = { onToggleFavorite(w) },
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(34.dp).semantics {
+                                contentDescription = if (isFavorite(w)) "Remover dos favoritos" else "Adicionar aos favoritos"
+                            },
                         ) {
                             Text(
                                 if (isFavorite(w)) "★" else "☆",
@@ -2030,10 +2090,14 @@ fun FavoritesScreen(
             return@Column
         }
         LazyColumn(modifier = Modifier.padding(top = 12.dp)) {
-            itemsIndexed(favorites, key = { index, fav -> "${fav.source}|${fav.animeUrl}|$index" }) { _, fav ->
+            items(
+                items = favorites,
+                key = { "${it.source}|${normalizeAnimeKey(it.animeUrl)}" },
+                contentType = { "favorite-anime" },
+            ) { fav ->
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                        .clickable { onOpen(fav) },
+                        .clickable(role = Role.Button) { onOpen(fav) },
                 ) {
                         Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             CoverImage(
@@ -2051,7 +2115,10 @@ fun FavoritesScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { onRemove(fav) }) {
+                            IconButton(
+                                onClick = { onRemove(fav) },
+                                modifier = Modifier.semantics { contentDescription = "Remover dos favoritos" },
+                            ) {
                                 Text(
                                     "★",
                                     fontSize = 26.sp,
@@ -2075,21 +2142,42 @@ fun BackupsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var files by remember { mutableStateOf(Store.listInternalBackups(context)) }
+    var files by remember { mutableStateOf<List<File>>(emptyList()) }
+    var filesLoading by remember { mutableStateOf(true) }
     var msg by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<PendingRestore?>(null) }
     var pendingDelete by remember { mutableStateOf<File?>(null) }
     var countsByPath by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-    // Contagens dos arquivos lidas fora da composição (nada de IO na thread de UI).
+    LaunchedEffect(context) {
+        try {
+            files = withContext(Dispatchers.IO) {
+                Store.listInternalBackups(context.applicationContext)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "Não consegui listar os backups: ${e.message ?: "tente de novo"}"
+        } finally {
+            filesLoading = false
+        }
+    }
+
+    // Contagens e metadados dos arquivos são lidos fora da thread de UI.
     LaunchedEffect(files) {
         countsByPath = withContext(Dispatchers.IO) {
-            files.associate { f ->
-                f.absolutePath to (runCatching {
-                    val d = Store.parseBackup(Store.readBackupFile(f))
-                    "${d.favorites.size} favoritos • ${d.watching.size} em andamento"
-                }.getOrElse { "ilegível/corrompido" })
+            files.associate { file ->
+                val details = try {
+                    val label = Store.backupFileLabel(file)
+                    val data = Store.parseBackup(Store.readBackupFile(file))
+                    "$label • ${data.favorites.size} favoritos • ${data.watching.size} em andamento"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    "Backup • ilegível/corrompido"
+                }
+                file.absolutePath to details
             }
         }
     }
@@ -2101,8 +2189,19 @@ fun BackupsScreen(
         watching = watching,
     )
 
-    fun refreshFiles() {
-        files = Store.listInternalBackups(context)
+    suspend fun refreshFiles() {
+        filesLoading = true
+        try {
+            files = withContext(Dispatchers.IO) {
+                Store.listInternalBackups(context.applicationContext)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "Não consegui listar os backups: ${e.message ?: "tente de novo"}"
+        } finally {
+            filesLoading = false
+        }
     }
 
     // SAF: salvar em arquivo escolhido pelo usuário.
@@ -2111,14 +2210,17 @@ fun BackupsScreen(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         error = null
+        val backupData = currentData()
         scope.launch {
             try {
-                val json = withContext(Dispatchers.IO) { Store.backupToJson(currentData()) }
+                val json = withContext(Dispatchers.IO) { Store.backupToJson(backupData) }
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
                         ?: throw Store.BackupException("Não consegui escrever no arquivo escolhido.")
                 }
-                msg = "Backup salvo no arquivo (${favorites.size} favoritos, ${watching.size} em andamento)."
+                msg = "Backup salvo no arquivo (${backupData.favorites.size} favoritos, ${backupData.watching.size} em andamento)."
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Store.BackupException) {
                 error = e.message
                 msg = null
@@ -2138,12 +2240,14 @@ fun BackupsScreen(
         msg = null
         scope.launch {
             try {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { Store.readBackupText(it) }
+                val data = withContext(Dispatchers.IO) {
+                    val text = context.contentResolver.openInputStream(uri)?.use { Store.readBackupText(it) }
                         ?: throw Store.BackupException("Não consegui ler o arquivo escolhido.")
+                    Store.parseBackup(text) // valida antes de qualquer confirmação
                 }
-                val data = Store.parseBackup(text) // valida antes de qualquer confirmação
                 pending = PendingRestore(data, "arquivo escolhido")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Store.BackupException) {
                 error = e.message
             } catch (e: Exception) {
@@ -2159,91 +2263,122 @@ fun BackupsScreen(
         return "maou-backup-$stamp.json"
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Backups (local)", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Salva e restaura, somente neste aparelho:\n" +
-                "• Continuar Assistindo (com o tempo assistido de cada episódio)\n" +
-                "• Favoritos\n\n" +
-                "Restaurar substitui a lista atual — por isso pede confirmação antes.",
-            fontSize = 14.sp,
-        )
-        Spacer(Modifier.height(12.dp))
-        Button(
-            onClick = {
-                error = null
-                val file = Store.writeInternalBackup(context, currentData())
-                refreshFiles()
-                msg = "Backup criado: ${file.name} (${favorites.size} favoritos, ${watching.size} em andamento)."
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Criar backup agora") }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = { createDoc.launch(suggestFileName()) },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Salvar backup em arquivo…") }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = { openDoc.launch(arrayOf("application/json", "text/plain", "*/*")) },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Restaurar de arquivo…") }
-
-        msg?.let {
-            Spacer(Modifier.height(10.dp))
-            Text(it, color = MaterialTheme.colorScheme.primary)
+        item(contentType = "backup-summary") {
+            Column {
+                Text("Backups (local)", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Salva e restaura, somente neste aparelho:\n" +
+                        "• Continuar Assistindo (com o tempo assistido de cada episódio)\n" +
+                        "• Favoritos\n\n" +
+                        "Restaurar substitui a lista atual — por isso pede confirmação antes.",
+                    fontSize = 14.sp,
+                )
+            }
         }
-        error?.let {
-            Spacer(Modifier.height(10.dp))
-            Text(it, color = MaterialTheme.colorScheme.error)
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Text("Backups neste aparelho", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        if (files.isEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("Nenhum backup interno ainda. Toque em “Criar backup agora”.", fontSize = 14.sp)
-        }
-        Spacer(Modifier.height(8.dp))
-        files.forEach { file ->
-                Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(file.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        val counts = countsByPath[file.absolutePath] ?: "…"
-                        Text("${Store.backupFileLabel(file)} • $counts", fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(
-                            modifier = Modifier.padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(onClick = {
-                                error = null
-                                msg = null
-                                scope.launch {
-                                    try {
-                                        val data = withContext(Dispatchers.IO) {
-                                            Store.parseBackup(Store.readBackupFile(file))
-                                        }
-                                        pending = PendingRestore(data, file.name)
-                                    } catch (e: Store.BackupException) {
-                                        error = e.message
-                                    } catch (e: Exception) {
-                                        error = "Não consegui ler ${file.name}: ${e.message ?: "arquivo inválido"}"
-                                    }
-                                }
-                            }) { Text("Restaurar") }
-                            TextButton(onClick = {
-                                pendingDelete = file
-                            }) { Text("Excluir") }
+        item(contentType = "backup-action") {
+            Button(
+                onClick = {
+                    error = null
+                    msg = null
+                    val backupData = currentData()
+                    scope.launch {
+                        try {
+                            val file = withContext(Dispatchers.IO) {
+                                Store.writeInternalBackup(context.applicationContext, backupData)
+                            }
+                            refreshFiles()
+                            msg = "Backup criado: ${file.name} (${backupData.favorites.size} favoritos, " +
+                                "${backupData.watching.size} em andamento)."
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = "Não consegui criar o backup: ${e.message ?: "tente de novo"}"
                         }
                     }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Criar backup agora") }
+        }
+        item(contentType = "backup-action") {
+            OutlinedButton(
+                onClick = { createDoc.launch(suggestFileName()) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Salvar backup em arquivo…") }
+        }
+        item(contentType = "backup-action") {
+            OutlinedButton(
+                onClick = { openDoc.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Restaurar de arquivo…") }
+        }
+        if (msg != null || error != null) {
+            item(contentType = "backup-feedback") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    msg?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
+            }
+        }
+        item(contentType = "backup-section-title") {
+            Text("Backups neste aparelho", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        if (filesLoading) {
+            item(contentType = "backup-loading") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                    Text("Carregando backups…", modifier = Modifier.padding(start = 10.dp))
+                }
+            }
+        } else if (files.isEmpty()) {
+            item(contentType = "backup-empty") {
+                Text("Nenhum backup interno ainda. Toque em “Criar backup agora”.", fontSize = 14.sp)
+            }
+        }
+        items(
+            items = files,
+            key = { it.absolutePath },
+            contentType = { "backup-file" },
+        ) { file ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(file.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(
+                        countsByPath[file.absolutePath] ?: "Lendo detalhes…",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(onClick = {
+                            error = null
+                            msg = null
+                            scope.launch {
+                                try {
+                                    val data = withContext(Dispatchers.IO) {
+                                        Store.parseBackup(Store.readBackupFile(file))
+                                    }
+                                    pending = PendingRestore(data, file.name)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Store.BackupException) {
+                                    error = e.message
+                                } catch (e: Exception) {
+                                    error = "Não consegui ler ${file.name}: ${e.message ?: "arquivo inválido"}"
+                                }
+                            }
+                        }) { Text("Restaurar") }
+                        TextButton(onClick = { pendingDelete = file }) { Text("Excluir") }
+                    }
+                }
+            }
         }
     }
 
@@ -2254,11 +2389,26 @@ fun BackupsScreen(
             text = { Text("${f.name} será apagado deste aparelho. Essa ação não pode ser desfeita.") },
             confirmButton = {
                 TextButton(onClick = {
-                    runCatching { f.delete() }
-                    refreshFiles()
-                    msg = "Backup excluído: ${f.name}"
-                    error = null
-                    pendingDelete = null
+                    scope.launch {
+                        try {
+                            val deleted = withContext(Dispatchers.IO) { f.delete() }
+                            refreshFiles()
+                            if (deleted) {
+                                msg = "Backup excluído: ${f.name}"
+                                error = null
+                            } else {
+                                error = "Não consegui excluir ${f.name}."
+                                msg = null
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = "Não consegui excluir ${f.name}: ${e.message ?: "tente de novo"}"
+                            msg = null
+                        } finally {
+                            pendingDelete = null
+                        }
+                    }
                 }) { Text("Excluir") }
             },
             dismissButton = {
@@ -2349,7 +2499,7 @@ fun SearchScreen(
             val jobs = targets.map { src ->
                 async(Dispatchers.IO) {
                     val found = withTimeoutOrNull(9_000) {
-                        runCatching { Sources.search(src, q) }
+                        runCatchingCancellable { Sources.search(src, q) }
                     }
                     val result: Result<List<AnimesFhdSource.AnimeItem>> = when {
                         found == null -> Result.failure(Exception("demorou para responder (tempo esgotado)"))
@@ -2480,6 +2630,8 @@ fun SearchScreen(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: AnimesFhdSource.SourceException) {
                 if (!hasDisplayedCache) {
                     error = e.message
@@ -2751,11 +2903,15 @@ fun SearchScreen(
                 )
             }
             LazyColumn(modifier = Modifier.padding(top = 6.dp)) {
-                itemsIndexed(results, key = { index, item -> "${item.sourceId}|${item.effectiveUrl}|$index" }) { _, item ->
+                items(
+                    items = results,
+                    key = { "${it.sourceId}|${it.effectiveUrl}" },
+                    contentType = { "search-result" },
+                ) { item ->
                     val isFav = item.effectiveUrl in favoriteUrls
                     Card(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp)
-                            .clickable { loadEpisodes(item, Sources.defaultVersionKey(item)) },
+                            .clickable(role = Role.Button) { loadEpisodes(item, Sources.defaultVersionKey(item)) },
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFF5A189A).copy(alpha = 0.45f)),
                         colors = androidx.compose.material3.CardDefaults.cardColors(
@@ -2823,7 +2979,12 @@ fun SearchScreen(
                                     Text(item.sourceId, fontSize = 10.sp, color = androidx.compose.ui.graphics.Color(0xFFB9AFC7), maxLines = 1)
                                 }
                             }
-                            IconButton(onClick = { onToggleFavorite(item) }) {
+                            IconButton(
+                                onClick = { onToggleFavorite(item) },
+                                modifier = Modifier.semantics {
+                                    contentDescription = if (isFav) "Remover dos favoritos" else "Adicionar aos favoritos"
+                                },
+                            ) {
                                 Text(
                                     if (isFav) "★" else "☆",
                                     fontSize = 24.sp,
@@ -2843,6 +3004,10 @@ fun SearchScreen(
             val isFav = animeUrl in favoriteUrls ||
                 (anime.sourceId == AnimesFhdSource.name &&
                     favoriteUrls.any { Store.idFromUrl(it) == anime.id })
+            val progressIndex = remember(episodeProgress) { indexEpisodeProgress(episodeProgress) }
+            val allRefs = remember(episodes) { buildEpisodeRefs(episodes) }
+            val minimumEpisodeNumber = remember(episodes) { episodes.minOfOrNull { it.number } }
+            val normVariant = remember(selectedVersionKey) { normalizeVariantKey(selectedVersionKey) }
             LazyColumn(modifier = Modifier.padding(top = 10.dp)) {
                 item {
                     Card(
@@ -2876,11 +3041,14 @@ fun SearchScreen(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                IconButton(onClick = {
-                                    onToggleFavorite(
-                                        anime.copy(animeUrl = animeUrl),
-                                    )
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        onToggleFavorite(anime.copy(animeUrl = animeUrl))
+                                    },
+                                    modifier = Modifier.semantics {
+                                        contentDescription = if (isFav) "Remover dos favoritos" else "Adicionar aos favoritos"
+                                    },
+                                ) {
                                     Text(
                                         if (isFav) "★" else "☆",
                                         fontSize = 27.sp,
@@ -2930,7 +3098,7 @@ fun SearchScreen(
                                 },
                                 shape = RoundedCornerShape(50),
                                 border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFF9D4EDD)),
-                                modifier = Modifier.padding(top = 6.dp).height(36.dp),
+                                modifier = Modifier.padding(top = 6.dp).heightIn(min = 48.dp),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                             ) {
                                 Text(
@@ -3013,13 +3181,15 @@ fun SearchScreen(
                         )
                     }
                 }
-                itemsIndexed(episodes, key = { index, ep -> "${ep.effectiveUrl}|$index" }) { _, ep ->
+                items(
+                    items = episodes,
+                    key = { episodeItemKey(it, anime.sourceId) },
+                    contentType = { "anime-episode" },
+                ) { ep ->
                     val episodeSource = ep.sourceId.ifBlank { anime.sourceId }
                     val episodeAnimeUrl = ep.animeUrl.ifBlank { anime.effectiveUrl }
                     val animeKey = normalizeAnimeKey(episodeAnimeUrl)
-                    val normVariant = normalizeVariantKey(selectedVersionKey)
                     val normEp = normalizeEpisodeNumber(formatNumber(ep.number))
-                    val allRefs = episodes.map { EpisodeRef(formatNumber(it.number), it.effectiveUrl) }
                     val markTarget = EpisodeMarkTarget(
                         source = episodeSource,
                         title = anime.title,
@@ -3030,21 +3200,19 @@ fun SearchScreen(
                         variantKey = normVariant,
                         allEpisodes = allRefs,
                     )
-                    val epEntity = episodeProgress.firstOrNull {
-                        it.source == episodeSource &&
-                            it.animeKey == animeKey &&
-                            it.episodeNumber == normEp &&
-                            (it.variantKey == normVariant || it.variantKey == "default")
-                    }
+                    val epEntity = findEpisodeProgress(
+                        index = progressIndex,
+                        source = episodeSource,
+                        animeKey = animeKey,
+                        episodeNumber = normEp,
+                        variantKey = normVariant,
+                    )
                     val isWatched = epEntity?.isWatched == true
                     val inProgressPosMs = if (!isWatched && epEntity != null && epEntity.lastPositionMs > 0L) {
                         epEntity.lastPositionMs
                     } else 0L
                     val inProgressDurMs = if (inProgressPosMs > 0L) epEntity?.durationMs ?: 0L else 0L
-                    val previousRefs = episodes
-                        .filter { it.number < ep.number }
-                        .distinctBy { it.effectiveUrl }
-                        .map { EpisodeRef(formatNumber(it.number), it.effectiveUrl) }
+                    val hasPreviousRefs = minimumEpisodeNumber != null && minimumEpisodeNumber < ep.number
                     val hasProgress = inProgressPosMs > 0L
                     val progressFraction = when {
                         !hasProgress -> 0f
@@ -3053,7 +3221,7 @@ fun SearchScreen(
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                            .clickable { playEpisode(ep) },
+                            .clickable(role = Role.Button) { playEpisode(ep) },
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, Color(0xFF5A189A).copy(alpha = 0.5f)),
                         colors = androidx.compose.material3.CardDefaults.cardColors(
@@ -3133,7 +3301,7 @@ fun SearchScreen(
                                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                                             modifier = Modifier
                                                 .align(Alignment.CenterVertically)
-                                                .height(28.dp),
+                                                .heightIn(min = 48.dp),
                                         ) {
                                             Text(
                                                 if (isWatched || hasProgress) "↶ Desmarcar" else "✓ Marcar assistido",
@@ -3143,17 +3311,17 @@ fun SearchScreen(
                                                 softWrap = false,
                                             )
                                         }
-                                        if (previousRefs.isNotEmpty()) {
+                                        if (hasPreviousRefs) {
                                             OutlinedButton(
                                                 onClick = {
                                                     batchTarget = markTarget
-                                                    batchRefs = previousRefs
+                                                    batchRefs = previousEpisodeRefs(episodes, ep.number)
                                                 },
                                                 shape = RoundedCornerShape(50),
                                                 border = BorderStroke(1.dp, Color(0xFF9D4EDD)),
                                                 modifier = Modifier
                                                     .align(Alignment.CenterVertically)
-                                                    .height(28.dp),
+                                                    .heightIn(min = 48.dp),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                             ) {
                                                 Text(

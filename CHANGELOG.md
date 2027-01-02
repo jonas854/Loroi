@@ -1,5 +1,12 @@
 # Changelog — Maou
 
+## 1.0.32 — desempenho, acessibilidade e estabilidade da interface
+
+- **Home e listas mais fluídas**: cache inicial e operações de arquivo saem da Main, listas usam chaves estáveis e `contentType`, e cálculos repetidos são memorizados.
+- **Cancelamento correto**: buscas, resolução de títulos e leitura de metadados preservam `CancellationException` em vez de continuar trabalho descartado.
+- **Acessibilidade**: controles clicáveis recebem semântica, rótulos de ação, regiões de status e alvos de toque maiores.
+- **Progresso confiável**: índice de progresso prefere a variante exata, usa `default` como fallback e mantém referências de episódios estáveis.
+
 ## 1.0.31 — correção da abertura do instalador e status em tempo real
 
 - **`UpdateInstallReceiver.kt`**: corrigida a leitura do `Intent` de confirmação em `STATUS_PENDING_USER_ACTION`, trocando a chave incorreta `android.content.pm.extra.INTENT` por `Intent.EXTRA_INTENT` (`android.intent.extra.INTENT`), para abrir a tela de confirmação do instalador do sistema; incluída leitura segura de `PackageInstaller.EXTRA_STATUS_MESSAGE` sem expor o conteúdo em log.

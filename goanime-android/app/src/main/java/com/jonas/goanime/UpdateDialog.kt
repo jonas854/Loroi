@@ -1,5 +1,8 @@
 package com.jonas.goanime
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +26,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Dialog
 import java.util.Locale
 
@@ -92,6 +104,7 @@ fun UpdateDialog(
                     if (!downloading && !checking) {
                         TextButton(
                             onClick = onDismiss,
+                            modifier = Modifier.semantics { contentDescription = "Fechar atualização" },
                             contentPadding = ButtonDefaults.TextButtonContentPadding,
                         ) {
                             Text(
@@ -125,10 +138,7 @@ fun UpdateDialog(
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    statusMessage?.let { msg ->
-                        Spacer(Modifier.height(12.dp))
-                        StatusBlock(msg, statusIsError)
-                    }
+                    AnimatedStatusBlock(statusMessage, statusIsError)
                     Spacer(Modifier.height(18.dp))
                     Button(
                         onClick = onPrimary,
@@ -297,10 +307,7 @@ private fun UpdateAvailableContent(
         }
     }
 
-    statusMessage?.let { msg ->
-        Spacer(Modifier.height(12.dp))
-        StatusBlock(msg, statusIsError)
-    }
+    AnimatedStatusBlock(statusMessage, statusIsError)
 
     Spacer(Modifier.height(18.dp))
     val primaryLabel = when {
@@ -404,6 +411,32 @@ private fun DownloadProgressBlock(progress: UpdateChecker.DownloadProgress?) {
 }
 
 @Composable
+private fun AnimatedStatusBlock(message: String?, isError: Boolean) {
+    var visibleMessage by remember { mutableStateOf(message) }
+    var visibleError by remember { mutableStateOf(isError) }
+
+    LaunchedEffect(message, isError) {
+        if (message != null) {
+            visibleMessage = message
+            visibleError = isError
+        }
+    }
+
+    AnimatedVisibility(
+        visible = message != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+    ) {
+        visibleMessage?.let { status ->
+            Column {
+                Spacer(Modifier.height(12.dp))
+                StatusBlock(status, visibleError)
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatusBlock(message: String, isError: Boolean) {
     val colors = MaterialTheme.colorScheme
     val container = if (isError) colors.error.copy(alpha = 0.12f)
@@ -412,7 +445,9 @@ private fun StatusBlock(message: String, isError: Boolean) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = container,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().semantics {
+            liveRegion = LiveRegionMode.Polite
+        },
     ) {
         Text(
             message,

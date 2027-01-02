@@ -28,16 +28,17 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.Role
 import com.jonas.goanime.source.AnimeFireSource
 import com.jonas.goanime.source.AnimesFhdSource
 import com.jonas.goanime.source.Sources
@@ -59,6 +61,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 private val MaouPurple = Color(0xFF9D4EDD)
 private val MaouDeepPurple = Color(0xFF7B2CBF)
 private val MaouSurface = Color(0xFF0D0B12)
+private val TitleNormalizationRegex = Regex("[^a-z0-9]+")
 
 private fun cleanDisplayTitle(item: AniListAnime): String = displayAnimeTitle(item)
 
@@ -102,7 +105,7 @@ private fun ScoreText(item: AniListAnime) {
 @Composable
 private fun WideAnimeCard(item: AniListAnime, modifier: Modifier = Modifier, onOpen: (AniListAnime) -> Unit) {
     // Largura travada: título longo nunca estica o card nem deixa buraco preto.
-    Column(modifier = modifier.width(232.dp).clickable { onOpen(item) }) {
+    Column(modifier = modifier.width(232.dp).clickable(role = Role.Button) { onOpen(item) }) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -139,7 +142,7 @@ private fun WideAnimeCard(item: AniListAnime, modifier: Modifier = Modifier, onO
 @Composable
 private fun PosterAnimeCard(item: AniListAnime, onOpen: (AniListAnime) -> Unit) {
     Column(
-        modifier = Modifier.width(126.dp).clickable { onOpen(item) },
+        modifier = Modifier.width(126.dp).clickable(role = Role.Button) { onOpen(item) },
     ) {
         CoverImage(
             item.coverUrl,
@@ -171,7 +174,8 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var snapshot by remember { mutableStateOf(CacheStore.loadHomeSnapshot(context)) }
+    var snapshot by remember { mutableStateOf<AniListHome?>(null) }
+    var cacheLoading by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedGenre by rememberSaveable { mutableStateOf<String?>(null) }
@@ -180,7 +184,7 @@ fun HomeScreen(
 
     fun normalizeTitle(raw: String): String {
         val valid = validAnimeTitle(raw) ?: return ""
-        return valid.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+        return valid.lowercase().replace(TitleNormalizationRegex, " ").trim()
     }
 
     fun animeFireHome(): AniListHome {
@@ -282,6 +286,8 @@ fun HomeScreen(
                 withContext(Dispatchers.IO) { CacheStore.saveHomeSnapshot(context, enriched) }
                 snapshot = enriched
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (snapshot == null) error = friendlyHomeError(e)
         } finally {
@@ -289,29 +295,45 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(Unit) { refresh(force = true) }
+    LaunchedEffect(context) {
+        try {
+            snapshot = runCatchingCancellable {
+                withIo { CacheStore.loadHomeSnapshot(context.applicationContext) }
+            }.getOrNull()
+        } finally {
+            cacheLoading = false
+        }
+        refresh(force = true)
+    }
 
     LaunchedEffect(selectedGenre) {
-        val genre = selectedGenre ?: run { genreItems = emptyList(); return@LaunchedEffect }
+        val genre = selectedGenre ?: run {
+            genreItems = emptyList()
+            genreLoading = false
+            return@LaunchedEffect
+        }
         if (isBlockedAniListGenre(genre)) {
             genreItems = emptyList()
             genreLoading = false
             return@LaunchedEffect
         }
         genreLoading = true
-        val aniListGenre = when (genre) {
-            "Ação" -> "Action"
-            "Aventura" -> "Adventure"
-            "Comédia" -> "Comedy"
-            "Drama" -> "Drama"
-            "Romance" -> "Romance"
-            else -> genre
+        try {
+            val aniListGenre = when (genre) {
+                "Ação" -> "Action"
+                "Aventura" -> "Adventure"
+                "Comédia" -> "Comedy"
+                "Drama" -> "Drama"
+                "Romance" -> "Romance"
+                else -> genre
+            }
+            runCatchingCancellable {
+                withContext(Dispatchers.IO) { AniListClient.searchByGenre(aniListGenre) }
+            }.onSuccess { genreItems = it }
+                .onFailure { genreItems = snapshot?.all?.filter { genre in it.genres }.orEmpty() }
+        } finally {
+            genreLoading = false
         }
-        runCatching {
-            withContext(Dispatchers.IO) { AniListClient.searchByGenre(aniListGenre) }
-        }.onSuccess { genreItems = it }
-            .onFailure { genreItems = snapshot?.all?.filter { genre in it.genres }.orEmpty() }
-        genreLoading = false
     }
 
     val home = snapshot
@@ -321,7 +343,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (loading) {
+            if (loading || cacheLoading) {
                 CircularProgressIndicator(color = MaouPurple)
                 Spacer(Modifier.height(14.dp))
                 Text("Carregando a Home…", color = MaterialTheme.colorScheme.onBackground)
@@ -337,13 +359,18 @@ fun HomeScreen(
     }
 
     val featured = home.trending.firstOrNull { !it.bannerUrl.isNullOrBlank() } ?: home.trending.firstOrNull()
+    val fixedGenreSections = remember(home) {
+        listOf("Aventura" to "Adventure", "Comédia" to "Comedy", "Slice of Life" to "Slice of Life")
+            .map { (label, genreName) -> label to home.all.filter { genreName in it.genres } }
+            .filter { (_, items) -> items.isNotEmpty() }
+    }
     PullToRefreshBox(
         isRefreshing = loading,
         onRefresh = { scope.launch { refresh(force = true) } },
         modifier = Modifier.fillMaxSize(),
     ) {
     LazyColumn(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        item {
+        item(contentType = "home-actions") {
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -352,24 +379,24 @@ fun HomeScreen(
                     Spacer(Modifier.weight(1f))
                     if (loading) CircularProgressIndicator(color = MaouPurple, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        "Atualizar",
-                        color = MaouPurple,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable { scope.launch { refresh(force = true) } }
-                            .padding(6.dp),
-                    )
+                    TextButton(onClick = { scope.launch { refresh(force = true) } }) {
+                        Text(
+                            "Atualizar",
+                            color = MaouPurple,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
         }
         if (featured != null) {
-            item {
+            item(contentType = "featured-anime") {
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable { onOpenAnime(featured) },
+                        .clickable(role = Role.Button) { onOpenAnime(featured) },
                 ) {
                     CoverImage(
                         featured.bannerUrl ?: featured.coverUrl,
@@ -428,7 +455,7 @@ fun HomeScreen(
             }
         }
 
-        item {
+        item(contentType = "genre-filter-row") {
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -450,8 +477,8 @@ fun HomeScreen(
         }
 
         if (selectedGenre != null) {
-            item { HomeSectionTitle(selectedGenre!!) }
-            item {
+            item(contentType = "section-title") { HomeSectionTitle(selectedGenre!!) }
+            item(contentType = "selected-genre-content") {
                 if (genreLoading) {
                     Row(Modifier.padding(16.dp)) {
                         CircularProgressIndicator(color = MaouPurple, modifier = Modifier.size(20.dp))
@@ -463,72 +490,75 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.padding(horizontal = 16.dp),
                     ) {
-                        items(genreItems, key = { "genre-${it.id}" }) { item -> PosterAnimeCard(item, onOpenAnime) }
+                        items(
+                            items = genreItems,
+                            key = { "genre-${it.id}" },
+                            contentType = { "poster-anime" },
+                        ) { item -> PosterAnimeCard(item, onOpenAnime) }
                     }
                 }
             }
         }
 
-        item { HomeSectionTitle("Em alta") }
-        item {
-            key(home.savedAtEpochMs) {
+        item(contentType = "section-title") { HomeSectionTitle("Em alta") }
+        item(contentType = "anime-carousel") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) {
+                items(
+                    items = home.trending,
+                    key = { "trending-${it.id}" },
+                    contentType = { "wide-anime" },
+                ) { item -> WideAnimeCard(item, onOpen = onOpenAnime) }
+            }
+        }
+
+        item(contentType = "section-title") { HomeSectionTitle("Novos episódios") }
+        item(contentType = "anime-carousel") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) {
+                items(
+                    items = home.recentEpisodes,
+                    key = { "episode-${it.id}-${it.episodeNumber}" },
+                    contentType = { "wide-anime" },
+                ) { item -> WideAnimeCard(item, onOpen = onOpenAnime) }
+            }
+        }
+
+        item(contentType = "section-title") { HomeSectionTitle("Recém adicionados") }
+        item(contentType = "anime-carousel") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) {
+                items(
+                    items = home.recentAdded,
+                    key = { "recent-${it.id}" },
+                    contentType = { "poster-anime" },
+                ) { item -> PosterAnimeCard(item, onOpenAnime) }
+            }
+        }
+
+        fixedGenreSections.forEach { (label, itemsForGenre) ->
+            item(contentType = "section-title") { HomeSectionTitle(label) }
+            item(contentType = "anime-carousel") {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 ) {
-                    items(home.trending, key = { "trending-${it.id}" }) { item -> WideAnimeCard(item, onOpen = onOpenAnime) }
+                    items(
+                        items = itemsForGenre,
+                        key = { "$label-${it.id}" },
+                        contentType = { "poster-anime" },
+                    ) { item -> PosterAnimeCard(item, onOpenAnime) }
                 }
             }
         }
 
-        item { HomeSectionTitle("Novos episódios") }
-        item {
-            key(home.savedAtEpochMs) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                ) {
-                    items(home.recentEpisodes, key = { "episode-${it.id}-${it.episodeNumber}" }) { item ->
-                        WideAnimeCard(item, onOpen = onOpenAnime)
-                    }
-                }
-            }
-        }
-
-        item { HomeSectionTitle("Recém adicionados") }
-        item {
-            key(home.savedAtEpochMs) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                ) {
-                    items(home.recentAdded, key = { "recent-${it.id}" }) { item -> PosterAnimeCard(item, onOpenAnime) }
-                }
-            }
-        }
-
-        listOf("Aventura", "Comédia", "Slice of Life").forEach { label ->
-            val genreName = when (label) {
-                "Comédia" -> "Comedy"
-                else -> label
-            }
-            val itemsForGenre = home.all.filter { genreName in it.genres }
-            if (itemsForGenre.isNotEmpty()) {
-                item { HomeSectionTitle(label) }
-                item {
-                    key(home.savedAtEpochMs) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        ) {
-                            items(itemsForGenre, key = { "$label-${it.id}" }) { item -> PosterAnimeCard(item, onOpenAnime) }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
+        item(contentType = "home-footer") {
             Spacer(Modifier.height(26.dp))
             Text(
                 "Catálogo Maou. A reprodução usa a fonte disponível para cada episódio.",

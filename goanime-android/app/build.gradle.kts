@@ -8,10 +8,16 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val keystorePropertiesFile = rootProject.file("keystore.properties")
-val keystoreProperties = Properties().apply {
+val requestedTaskNames = gradle.startParameter.taskNames.map { it.substringAfterLast(':') }
+val debugOnlyTaskRequest = requestedTaskNames.isNotEmpty() && requestedTaskNames.all { taskName ->
+    taskName.contains("Debug", ignoreCase = true) &&
+        !taskName.contains("Release", ignoreCase = true)
+}
+val keystoreProperties = Properties()
+if (!debugOnlyTaskRequest) {
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
     if (keystorePropertiesFile.exists()) {
-        keystorePropertiesFile.inputStream().use { load(it) }
+        keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
     }
 }
 
@@ -19,10 +25,10 @@ fun signingValue(envName: String, propertyName: String): String? =
     System.getenv(envName)?.takeIf { it.isNotBlank() }
         ?: keystoreProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
 
-val releaseStorePath = signingValue("MAOU_KEYSTORE_PATH", "storeFile")
-val releaseStorePassword = signingValue("MAOU_KEYSTORE_PASSWORD", "storePassword")
-val releaseKeyAlias = signingValue("MAOU_KEY_ALIAS", "keyAlias")
-val releaseKeyPassword = signingValue("MAOU_KEY_PASSWORD", "keyPassword")
+val releaseStorePath = if (debugOnlyTaskRequest) null else signingValue("MAOU_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = if (debugOnlyTaskRequest) null else signingValue("MAOU_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = if (debugOnlyTaskRequest) null else signingValue("MAOU_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = if (debugOnlyTaskRequest) null else signingValue("MAOU_KEY_PASSWORD", "keyPassword")
 val releaseKeystoreFile = releaseStorePath?.let { rawPath ->
     val candidate = File(rawPath)
     if (candidate.isAbsolute) candidate else rootProject.file(rawPath)
@@ -40,8 +46,8 @@ android {
         applicationId = "com.jonas.goanime"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40
-        versionName = "1.0.31"
+        versionCode = 41
+        versionName = "1.0.32"
     }
 
     signingConfigs {
@@ -110,4 +116,5 @@ dependencies {
     implementation("androidx.media3:media3-datasource:$media3Version")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }
